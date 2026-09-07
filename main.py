@@ -27,6 +27,11 @@ BACKLIGHT_PIN = None
 # free, and unlike 17 it is a hardware PWM channel, so it is also the right pin
 # to land a backlight MOSFET on if one is ever fitted.
 BRIGHTNESS_PIN = 12
+
+# Night mode channel gains, roughly iOS night shift at a medium setting. Red is
+# untouched at 1.0 and so has no constant.
+NIGHT_G = 0.88
+NIGHT_B = 0.65
 _current_brightness = 100
 SPI_LOCK = threading.Lock()
 
@@ -833,9 +838,21 @@ def apply_encoder_modifications(img, screen_num):
         with open(f"/dev/shm/desky_bright_s{screen_num}", "r") as f: brightness_val = int(f.read().strip())
     except Exception: pass
     
-    if brightness_val < 100:
-        factor = max(0.1, brightness_val / 100.0)
-        img = Image.eval(img, lambda pixel: int(pixel * factor))
+    # Night mode: the same warm cast iOS and Android call night shift, held from
+    # 22:00 to 07:00. The backend owns the schedule and sends the verdict, so the
+    # window is not evaluated twice in two languages that could disagree. An
+    # absent key reads as day, which is what an older backend should look like.
+    night = bool(CONFIG.get("night_active", False))
+
+    factor = max(0.1, brightness_val / 100.0) if brightness_val < 100 else 1.0
+    if factor != 1.0 or night:
+        # Dim and warmth in one lookup table rather than two passes over the
+        # pixels: point() takes 256 entries per band for an RGB image, so the
+        # per-channel night gains and the flat dim factor multiply into the same
+        # table. Red is left alone — taking blue down and green a little is what
+        # reads as warm rather than as a red filter.
+        gains = (factor, factor * NIGHT_G, factor * NIGHT_B) if night else (factor,) * 3
+        img = img.point([min(255, int(i * g)) for g in gains for i in range(256)])
         
     if focused_target == screen_num:
         d = ImageDraw.Draw(img)
