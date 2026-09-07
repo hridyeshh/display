@@ -825,8 +825,16 @@ def main():
         time.sleep(0.1)
     except: pass
 
-    # Start backlight PWM at full brightness
-    try: lgpio.tx_pwm(GPIO, BRIGHTNESS_PIN, 1000, 100)
+    # Start backlight PWM at full brightness.
+    #
+    # The claim is not optional. lgpio will accept tx_pwm on a pin it has not
+    # been given as an output and report success, but the pad is never driven —
+    # GPIO17 sat at input/low through every duty cycle, so the phone's
+    # brightness slider moved a number in Postgres and nothing else. Claiming it
+    # first is what makes duty actually reach the panel backlight.
+    try:
+        lgpio.gpio_claim_output(GPIO, BRIGHTNESS_PIN, 1)
+        lgpio.tx_pwm(GPIO, BRIGHTNESS_PIN, 1000, 100)
     except Exception as e: print(f"[brightness] init error: {e}")
 
     panels = [
