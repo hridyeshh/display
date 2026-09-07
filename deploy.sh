@@ -22,7 +22,7 @@ git reset --hard "origin/$BRANCH" || { echo "[deploy] reset failed"; exit 1; }
 # desky-voice too: it runs wake_word.py out of this same repo, so a deploy that
 # restarts only the display leaves the wake word on whatever code was live at
 # the last reboot.
-sudo systemctl restart desky desky-voice
+sudo systemctl restart desky desky-voice desky-encoder
 echo "[deploy] synced to $(git rev-parse --short HEAD) and restarted desky, desky-voice at $(date -Is)"
 
 }

@@ -21,7 +21,12 @@ POLL_SEC = 5
 HEARTBEAT_SEC = 5
 
 BACKLIGHT_PIN = None
-BRIGHTNESS_PIN = 17
+# GPIO12, not 17. Nothing on this build's panels is wired to either — the PWM
+# below drives the pad correctly and reaches no LED — but 17 is what encoder.py
+# reads as its A channel, and an output claim there stops the knob dead. 12 is
+# free, and unlike 17 it is a hardware PWM channel, so it is also the right pin
+# to land a backlight MOSFET on if one is ever fitted.
+BRIGHTNESS_PIN = 12
 _current_brightness = 100
 SPI_LOCK = threading.Lock()
 
@@ -348,6 +353,14 @@ def set_brightness(pct):
     if pct == _current_brightness: return
     print(f"[brightness] {_current_brightness} -> {pct}")
     _current_brightness = pct
+    # The phone reasserting itself over the knob. Per-screen files outrank the
+    # global value in apply_encoder_modifications, so without this the first
+    # detent turned on a screen would make the slider permanently dead to it.
+    # Only reached when the value actually changed — the 5s poll re-sends the
+    # same number constantly and must not keep wiping the knob's work.
+    for _s in (1, 2, 3):
+        try: os.remove(f"/dev/shm/desky_bright_s{_s}")
+        except OSError: pass
     try:
         lgpio.tx_pwm(GPIO, BRIGHTNESS_PIN, 1000, pct)
         print(f"[brightness] PWM set OK: pin={BRIGHTNESS_PIN} freq=1000 duty={pct}")

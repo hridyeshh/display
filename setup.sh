@@ -167,10 +167,11 @@ echo "[setup] Installing systemd services..."
 cp "$REPO_DIR/desky.service" /etc/systemd/system/desky.service
 cp "$REPO_DIR/desky-watch.service" /etc/systemd/system/desky-watch.service
 cp "$REPO_DIR/desky-voice.service" /etc/systemd/system/desky-voice.service
+cp "$REPO_DIR/desky-encoder.service" /etc/systemd/system/desky-encoder.service
 
 systemctl daemon-reload
-systemctl enable desky desky-watch desky-voice
-systemctl start desky desky-watch desky-voice
+systemctl enable desky desky-watch desky-voice desky-encoder
+systemctl start desky desky-watch desky-voice desky-encoder
 
 echo "[setup] Done. Services running:"
 systemctl --no-pager status desky desky-watch desky-voice || true
