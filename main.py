@@ -361,6 +361,12 @@ def set_brightness(pct):
     for _s in (1, 2, 3):
         try: os.remove(f"/dev/shm/desky_bright_s{_s}")
         except OSError: pass
+    # Published for encoder.py, which has no backend of its own and would
+    # otherwise start its first detent from a hardcoded 100 and jump the screen
+    # to full before dimming it.
+    try:
+        with open("/dev/shm/desky_bright_global", "w") as _f: _f.write(str(pct))
+    except OSError: pass
     try:
         lgpio.tx_pwm(GPIO, BRIGHTNESS_PIN, 1000, pct)
         print(f"[brightness] PWM set OK: pin={BRIGHTNESS_PIN} freq=1000 duty={pct}")

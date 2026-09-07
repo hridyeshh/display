@@ -8,7 +8,13 @@ PIN_B = 27
 PIN_BTN = 26
 
 current_screen = 1
-bright = {1: 100, 2: 100, 3: 100}
+
+# Only screens the knob has actually been turned on. A screen absent here has no
+# /dev/shm/desky_bright_s* file either, which is what lets the phone's global
+# brightness govern it: main.py treats a per-screen file as an override, so
+# seeding all three at startup would pin every screen to 100 and leave the app's
+# slider looking dead until the next drag.
+bright = {}
 
 # While an alarm rings the encoder stops being a brightness knob: turn snoozes,
 # press dismisses. Hijacking it beats wiring a second input for something that
@@ -38,10 +44,18 @@ def write_bright(screen, val):
     except Exception: pass
 
 
-# Initialize shared memory files in RAM
+def read_global():
+    """The brightness the phone last set, so the first detent continues from
+    what is on screen instead of jumping to full."""
+    try:
+        with open("/dev/shm/desky_bright_global") as f:
+            return max(5, min(100, int(f.read().strip())))
+    except (OSError, ValueError):
+        return 100
+
+# Only focus is published up front. The per-screen brightness files stay absent
+# until a turn creates one — see the comment on `bright` above.
 write_focus()
-for s in [1, 2, 3]:
-    write_bright(s, bright[s])
 
 h = lgpio.gpiochip_open(0)
 
@@ -90,10 +104,11 @@ def cbf(chip, gpio, level, timestamp):
         a = level
         if a == 0 and last_a == 1:
             b = lgpio.gpio_read(h, PIN_B)
+            cur = bright.get(current_screen, read_global())
             if b == 1:
-                bright[current_screen] = min(100, bright[current_screen] + 5)
+                bright[current_screen] = min(100, cur + 5)
             else:
-                bright[current_screen] = max(5, bright[current_screen] - 5)
+                bright[current_screen] = max(5, cur - 5)
 
             write_bright(current_screen, bright[current_screen])
             write_focus()
