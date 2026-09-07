@@ -32,6 +32,14 @@ BRIGHTNESS_PIN = 12
 # untouched at 1.0 and so has no constant.
 NIGHT_G = 0.88
 NIGHT_B = 0.65
+
+# Bumped whenever something that changes how the current frame LOOKS arrives —
+# brightness or night mode — as opposed to what it shows. A screen holding a
+# frame watches this and repaints from the image it already has, instead of
+# waiting out the hold and then re-rendering the widget. That render is 640ms
+# for weather and a Spotify round-trip for music, which is why a night mode
+# toggle used to take seconds to appear.
+VISUAL_EPOCH = 0
 _current_brightness = 100
 SPI_LOCK = threading.Lock()
 
@@ -275,6 +283,20 @@ def _run_bulb_action(action):
     except Exception as e:
         print(f"[bulb] error: {e}")
 
+_night_active = False
+
+def _note_night(data):
+    """Log night mode transitions, so a late warm cast can be told apart from a
+    late frame: this timestamps when the Pi *learned*, while the screen shows
+    when it *redrew*."""
+    global _night_active, VISUAL_EPOCH
+    if "night_active" not in data: return
+    v = bool(data["night_active"])
+    if v != _night_active:
+        _night_active = v
+        VISUAL_EPOCH += 1
+        print(f"[night] {'ON' if v else 'OFF'}")
+
 def _apply_event_data(payload):
     payload = payload.strip()
     if not payload: return
@@ -285,6 +307,7 @@ def _apply_event_data(payload):
         action = data.pop("bulb_action", None)
         CONFIG.update(data)
         if "brightness" in data: set_brightness(data["brightness"])
+        _note_night(data)
         if action is not None:
             threading.Thread(target=_run_bulb_action, args=(action,), daemon=True).start()
     except Exception as e:
@@ -297,6 +320,7 @@ def _poll_config_once():
             data = r.json()
             CONFIG.update(data)
             if "brightness" in data: set_brightness(data["brightness"])
+            _note_night(data)
     except Exception: pass
 
 def fetch_config_loop():
@@ -372,6 +396,8 @@ def set_brightness(pct):
     try:
         with open("/dev/shm/desky_bright_global", "w") as _f: _f.write(str(pct))
     except OSError: pass
+    global VISUAL_EPOCH
+    VISUAL_EPOCH += 1
     try:
         lgpio.tx_pwm(GPIO, BRIGHTNESS_PIN, 1000, pct)
         print(f"[brightness] PWM set OK: pin={BRIGHTNESS_PIN} freq=1000 duty={pct}")
@@ -619,16 +645,25 @@ def alarm_loop():
         time.sleep(1.0)
 
 
-def _wait(seconds, is_voice_screen):
+def _wait(seconds, is_voice_screen, on_visual_change=None):
     """Sleep between frames, but wake early when Byte needs the screen.
 
     On the voice screen this tail sleep is the last thing standing between the
     SSE event and Byte appearing — sleeping through a whole second of it is why
     the listening face showed up seconds after the wake word. Everywhere else
     it is a plain sleep.
+
+    on_visual_change is called in place of returning when brightness or night
+    mode changes. The frame on the panel is still the right frame — only its
+    tint is stale — so the caller repaints what it already rendered and keeps
+    waiting, rather than dropping out and paying for a fresh widget render.
     """
+    seen = VISUAL_EPOCH
     deadline = time.time() + seconds
     while time.time() < deadline:
+        if on_visual_change is not None and VISUAL_EPOCH != seen:
+            seen = VISUAL_EPOCH
+            on_visual_change()
         # An alarm lands on every screen, so unlike the voice state below this
         # is not gated on being the voice screen. Sleeping through a second of
         # it would stagger the flash across the three panels.
@@ -806,12 +841,22 @@ def screen_loop(panel, key):
             else:
                 panel.in_fallback = False
 
+        base = None
         try:
-            img = render_named(name, key)
-            img = apply_encoder_modifications(img, screen_num)
-            panel.show(img)
-        except Exception: _wait(1.0, is_voice_screen)
-        _wait(0.05 if name == "gif" else 1.0, is_voice_screen)
+            base = render_named(name, key)
+            panel.show(apply_encoder_modifications(base, screen_num))
+        except Exception:
+            base = None
+            _wait(1.0, is_voice_screen)
+
+        def _repaint(_b=base):
+            # Default-argument bind, not a closure over `base`: this runs during
+            # the wait below, and the name is rebound on the next iteration.
+            if _b is None: return
+            try: panel.show(apply_encoder_modifications(_b, screen_num))
+            except Exception: pass
+
+        _wait(0.05 if name == "gif" else 1.0, is_voice_screen, _repaint)
 
 def apply_encoder_modifications(img, screen_num):
     img = img.copy()
