@@ -799,7 +799,17 @@ def apply_encoder_modifications(img, screen_num):
         if time.time() - os.path.getmtime(focus_file) > 2.5: focused_target = 0
     except Exception: pass
     
-    brightness_val = 100
+    # The phone's brightness is the floor for every screen. It lives here, in
+    # the pixels, because the panel LED pins on this build are not wired to
+    # BRIGHTNESS_PIN — set_brightness() drives that pad correctly and it reaches
+    # nothing, so PWM alone leaves the slider inert. Dimming the image is the one
+    # path that works with the hardware as it actually is.
+    #
+    # A per-screen file from the encoder still wins where one exists: that knob
+    # is meant to dim one screen against the others, which a global value cannot
+    # express.
+    try: brightness_val = max(10, min(100, int(CONFIG.get("brightness", 100))))
+    except (TypeError, ValueError): brightness_val = 100
     try:
         with open(f"/dev/shm/desky_bright_s{screen_num}", "r") as f: brightness_val = int(f.read().strip())
     except Exception: pass
