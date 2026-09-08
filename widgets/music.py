@@ -13,6 +13,8 @@ import urllib.parse
 import requests
 from PIL import Image, ImageDraw, ImageFont
 
+from .theme import wrap
+
 W, H = 240, 320
 PAD = 22
 TOP_PAD = 38
@@ -95,6 +97,30 @@ def _truncate(d, text, font, max_w):
     if _tw(d, text, font) <= max_w: return text
     while text and _tw(d, text + "..", font) > max_w: text = text[:-1]
     return text + ".."
+
+# Lines the track title may run to before it starts losing characters, and the
+# distance between them. 30 is VT323 34 set nearly solid, which is what the
+# design does elsewhere on this panel — the numerals are tall and the gap
+# between two title lines wants to read as one block, not two rows.
+TITLE_LINES = 2
+TITLE_LINE_H = 30
+
+def _title_lines(d, text, font, max_w):
+    """Wrap the track over up to TITLE_LINES lines, ".." on the last if needed.
+
+    Song titles are not headlines. "Everything In Its Right Place" is about a
+    line and a half at 34px, and truncating it to one threw away the half that
+    says which song it is. Anything still too long for two lines ends in the
+    same ".." it always did — as does a single unbreakable word, which wrap()
+    cannot split and hands back overflowing its line.
+    """
+    lines = wrap(text, font, max_w) or [""]
+    if len(lines) > TITLE_LINES:
+        # Fold the overflow back onto the last visible line so the ".." lands
+        # where the text actually ran out, not at whatever word boundary the
+        # wrap happened to pick.
+        lines = lines[:TITLE_LINES - 1] + [" ".join(lines[TITLE_LINES - 1:])]
+    return [_truncate(d, ln, font, max_w) for ln in lines]
 
 def _mmss(s):
     s = int(max(0, s))
@@ -210,9 +236,14 @@ def render(track=None, artist=None, album=None, elapsed=None, duration=None):
 
     inner = W - 2 * PAD
 
-    d.text((PAD, 142), _truncate(d, str(track).upper(), f_lbl, inner), font=f_lbl, fill=FG, anchor="la")
-    d.text((PAD, 172), _truncate(d, str(artist).upper(), f_sub, inner), font=f_sub, fill=FG_MUTE, anchor="la")
-    d.text((PAD, 192), _truncate(d, str(album).upper(), f_tiny, inner), font=f_tiny, fill=FG_DIM, anchor="la")
+    y = 142
+    for line in _title_lines(d, str(track).upper(), f_lbl, inner):
+        d.text((PAD, y), line, font=f_lbl, fill=FG, anchor="la")
+        y += TITLE_LINE_H
+    # A one-line title leaves these exactly where they were; a two-line one
+    # pushes them down 30px, which the slack above the progress bar absorbs.
+    d.text((PAD, y), _truncate(d, str(artist).upper(), f_sub, inner), font=f_sub, fill=FG_MUTE, anchor="la")
+    d.text((PAD, y + 20), _truncate(d, str(album).upper(), f_tiny, inner), font=f_tiny, fill=FG_DIM, anchor="la")
 
     by = H - 56
     d.rectangle([PAD, by - 1, W - PAD, by + 1], fill=LINE)
@@ -225,3 +256,24 @@ def render(track=None, artist=None, album=None, elapsed=None, duration=None):
         d.text((PAD, by + 14), _mmss(elapsed), font=f_time, fill=FG_MUTE, anchor="la")
         d.text((W - PAD, by + 14), _mmss(duration), font=f_time, fill=FG_MUTE, anchor="ra")
     return img
+
+
+if __name__ == "__main__":
+    # ponytail: offline self-check — the wrap is the only real logic on this
+    # panel, and checking it needs no album art, no network and no display.
+    _d = ImageDraw.Draw(Image.new("RGB", (W, H)))
+    _f = _font("VT323-Regular", 34)
+    _inner = W - 2 * PAD
+    _lines = lambda t: _title_lines(_d, t.upper(), _f, _inner)
+
+    _long = "A Really Absurdly Long Song Title That Will Not Fit At All"
+    assert _lines("Midnight City") == ["MIDNIGHT CITY"], "a short title grew a line"
+    assert len(_lines("Everything In Its Right Place")) == 2, "no second line"
+    assert len(_lines(_long)) == TITLE_LINES, "ran past the line budget"
+    assert _lines(_long)[-1].endswith(".."), "overflow lost its ellipsis"
+    # The case wrap() cannot help with: one word wider than the panel.
+    assert _lines("Supercalifragilisticexpialidocious")[0].endswith("..")
+    for _t in ("Midnight City", "Everything In Its Right Place", _long):
+        for _ln in _lines(_t):
+            assert _tw(_d, _ln, _f) <= _inner, f"{_ln!r} overflows the panel"
+    print("music title wrap ok")

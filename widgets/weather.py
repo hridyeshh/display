@@ -156,6 +156,12 @@ def render(city=None, temp=None, cond=None, humidity=None, feels=None, icon=None
     f_temp = hero(72)
     f_unit = hero(30)
     f_lbl = label()
+    # The two readings, as opposed to the captions over them. 8px is right for
+    # a caption and too small for the number it captions — these are the only
+    # numbers on the panel besides the hero temperature, and at 8px they read
+    # as chrome. 14 keeps the pair inside the gutters: Press Start 2P is
+    # monospaced at 1em, so "100%" is 56px of the 196 available.
+    f_stat = label(14)
 
     d.text((PAD, PAD + 4), city.upper(), font=f_lbl, fill=FG_MUTED, anchor="la")
 
@@ -170,13 +176,21 @@ def render(city=None, temp=None, cond=None, humidity=None, feels=None, icon=None
 
     hairline(d, 258)
     d.text((PAD, 266), "HUMIDITY", font=f_lbl, fill=FG_MUTED, anchor="la")
-    d.text((PAD, 282), humidity_str.upper(), font=f_lbl, fill=FG, anchor="la")
+    d.text((PAD, 282), humidity_str.upper(), font=f_stat, fill=FG, anchor="la")
     d.text((W - PAD, 266), "FEELS", font=f_lbl, fill=FG_MUTED, anchor="ra")
-    d.text((W - PAD, 282), feels_str.upper(), font=f_lbl, fill=FG, anchor="ra")
+    d.text((W - PAD, 282), feels_str.upper(), font=f_stat, fill=FG, anchor="ra")
     return img
 
 
 if __name__ == "__main__":
+    # The stat row is the one place the larger readings could run into each
+    # other: they are set from opposite gutters, so it is their combined width
+    # that matters, not either one alone.
+    _d = ImageDraw.Draw(Image.new("RGB", (W, H)))
+    _f = label(14)
+    assert tw(_d, "100%", _f) + tw(_d, "-10°", _f) <= W - 2 * PAD - 8, \
+        "humidity and feels collide at 14px"
+
     # ponytail: one PNG per icon kind — the icon branch is the only real logic.
     for k in ("sun", "cloud", "partly", "rain", "storm", "snow", "fog"):
         render("Bengaluru", 28, k.upper(), 72, 30, k).save(f"out_weather_{k}.png")

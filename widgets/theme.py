@@ -66,6 +66,27 @@ def tw(d, text, f):
     return d.textlength(text, font=f)
 
 
+def wrap(text, font, max_w):
+    """Greedy word-wrap by measured pixel width.
+
+    A word wider than max_w gets a line to itself and still overflows — there
+    is nowhere for it to go. Callers that can hit one truncate the lines they
+    keep; see _title_lines in music.py and _fit in quote.py.
+    """
+    lines, cur = [], ""
+    for word in text.split():
+        trial = word if not cur else cur + " " + word
+        if font.getlength(trial) <= max_w:
+            cur = trial
+        else:
+            if cur:
+                lines.append(cur)
+            cur = word
+    if cur:
+        lines.append(cur)
+    return lines
+
+
 def bar(d, x, y, width, frac, accent, height=3):
     """Bottom progress strip: a `--line` track with an accent fill."""
     d.rectangle([x, y, x + width, y + height - 1], fill=LINE)

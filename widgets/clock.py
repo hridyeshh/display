@@ -46,6 +46,11 @@ def render(time=None, date=None, day=None, secs=None):
 
     f_time = hero(78)
     f_lbl  = label()
+    # The day and date are the second thing this screen is for — not 8px chrome
+    # like the IST corner label — so they get twice that. 16 is close to the
+    # ceiling: Press Start 2P is monospaced at exactly 1em per glyph, so the
+    # longest day, WEDNESDAY, is 9 x 16 = 144px of the 196 between the gutters.
+    f_when = label(16)
 
     d.text((PAD, PAD + 4), "IST", font=f_lbl, fill=FG_MUTED, anchor="la")
 
@@ -61,8 +66,21 @@ def render(time=None, date=None, day=None, secs=None):
         (mm,  f_time, FG),
     ], gap=2)
 
-    d.text((W // 2, cy + 48), str(day).upper(), font=f_lbl, fill=FG, anchor="mm")
-    d.text((W // 2, cy + 68), str(date).upper(), font=f_lbl, fill=ACCENT_WARM, anchor="mm")
+    d.text((W // 2, cy + 52), str(day).upper(), font=f_when, fill=FG, anchor="mm")
+    d.text((W // 2, cy + 80), str(date).upper(), font=f_when, fill=ACCENT_WARM, anchor="mm")
 
     bar(d, PAD, H - PAD - 3, W - 2 * PAD, secs_i / 60.0, ACCENT_WARM)
     return img
+
+
+if __name__ == "__main__":
+    # ponytail: offline self-check — the one thing the layout can get wrong is
+    # the day running into the gutters. Press Start 2P is monospaced at 1em per
+    # glyph, so WEDNESDAY is the widest this line ever gets and it is pure
+    # arithmetic against the font size.
+    _d = ImageDraw.Draw(Image.new("RGB", (W, H)))
+    _f = label(16)
+    for _day in _DAYS:
+        assert tw(_d, _day, _f) <= W - 2 * PAD, f"{_day} overflows at 16px"
+    render(time="14:32", date="09 SEP", day="WEDNESDAY", secs=38).save("out_clock.png")
+    print("wrote out_clock.png")

@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw
 
 from .theme import (
     W, H, PAD, BG, FG, FG_MUTED, ACCENT_WARM, SIZE_STAT,
-    label, hairline,
+    label, hairline, wrap,
 )
 
 CACHE_TTL = 21600  # 6h — a quote is not news
@@ -41,22 +41,6 @@ def _fetch_quote():
     return _cache["quote"], _cache["author"]
 
 
-def _wrap_px(text, font, max_w):
-    """Greedy word-wrap by measured pixel width."""
-    lines, cur = [], ""
-    for word in text.split():
-        trial = word if not cur else cur + " " + word
-        if font.getlength(trial) <= max_w:
-            cur = trial
-        else:
-            if cur:
-                lines.append(cur)
-            cur = word
-    if cur:
-        lines.append(cur)
-    return lines
-
-
 def _fit(text, max_w, max_h):
     """Largest body size whose wrapped lines fit the box; clamp if none do.
 
@@ -70,20 +54,20 @@ def _fit(text, max_w, max_h):
     for size in range(SIZE_STAT, 5, -1):
         f = label(size)
         lh = round(size * LINE_RATIO)
-        # A word wider than the box never wraps: _wrap_px gives it a line of its
+        # A word wider than the box never wraps: wrap() gives it a line of its
         # own and it runs off the panel. Only worth checking now that big sizes
         # are on the table — Press Start 2P is monospace at one em per
         # character, so at 22px a line holds 8 of them and plenty of ordinary
         # words are longer than that.
         if max((f.getlength(w) for w in words), default=0) > max_w:
             continue
-        wrapped = _wrap_px(text, f, max_w)
+        wrapped = wrap(text, f, max_w)
         if len(wrapped) * lh <= max_h:
             return wrapped, f, lh
 
     f = label(6)
     lh = round(6 * LINE_RATIO)
-    wrapped = _wrap_px(text, f, max_w)
+    wrapped = wrap(text, f, max_w)
     keep = max(1, max_h // lh)
     lines = wrapped[:keep]
     if len(wrapped) > keep:
