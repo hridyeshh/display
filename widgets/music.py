@@ -1,7 +1,7 @@
 """
 desky widget — Now Playing
-240x320 RGB, authentic layout matching music.html.
-Features clean, unpixelated high-resolution album art rendering.
+240x320 RGB. The panel as a now-playing card: the cover large and centred,
+the song and the artist captioned under it.
 """
 
 import os
@@ -13,18 +13,16 @@ import urllib.parse
 import requests
 from PIL import Image, ImageDraw, ImageFont
 
-from .theme import wrap
+from .theme import wrap, ACCENT_WARM
 
 W, H = 240, 320
 PAD = 22
-TOP_PAD = 38
 
 BG           = (10, 10, 10)
 BG2          = (17, 17, 17)
 FG           = (242, 242, 242)
 FG_MUTE      = (107, 107, 107)
 FG_DIM       = (58, 58, 58)
-LINE         = (34, 34, 34)
 ACCENT_MUSIC = (252, 60, 68)
 
 FONT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fonts")
@@ -103,7 +101,25 @@ def _truncate(d, text, font, max_w):
 # design does elsewhere on this panel — the numerals are tall and the gap
 # between two title lines wants to read as one block, not two rows.
 TITLE_LINES = 2
-TITLE_LINE_H = 30
+TITLE_LINE_H = 24
+
+# Artwork first and large, the words a caption under it. The old layout spent
+# the top of the panel on a 46px thumbnail in a header row and gave the body to
+# three lines of grey text, which is backwards — from a desk away the cover is
+# the only part of a now-playing screen that reads at all.
+#
+# ART is the one number to resize the cover by. It is not larger because the
+# caption below has to survive its own worst case: a title that needs both its
+# lines, an artist under that, and the progress row under that. Everything from
+# CAP_TOP down is measured back from the bottom of the panel.
+HEAD_Y   = 24
+ART      = 144
+# 30px clear of the equaliser, which hangs to y=34. Keep (W - ART) even so
+# ART_X centres exactly rather than landing a pixel off.
+ART_TOP  = 64
+ART_X    = (W - ART) // 2
+CAP_TOP  = ART_TOP + ART + 12   # where the title starts
+CAP_GAP  = 6                    # title block to artist
 
 def _title_lines(d, text, font, max_w):
     """Wrap the track over up to TITLE_LINES lines, ".." on the last if needed.
@@ -121,10 +137,6 @@ def _title_lines(d, text, font, max_w):
         # wrap happened to pick.
         lines = lines[:TITLE_LINES - 1] + [" ".join(lines[TITLE_LINES - 1:])]
     return [_truncate(d, ln, font, max_w) for ln in lines]
-
-def _mmss(s):
-    s = int(max(0, s))
-    return f"{s // 60}:{s % 60:02d}"
 
 def _pixel_note(d, x, y, color):
     d.rectangle([x + 2,  y + 18, x + 10, y + 24], fill=color)
@@ -147,18 +159,19 @@ def _get_clean_album(url, size=46):
         return clean_art
     except Exception as e: return None
 
-def _draw_head(d, label, label_color, eq_color, img_canvas, art_url):
-    d.rectangle([PAD, TOP_PAD, PAD + 46, TOP_PAD + 46], fill=BG2)
+def _draw_head(d, label, label_color, eq_color):
+    """The one-line header: what this screen is, and whether it is live.
 
-    art_img = _get_clean_album(art_url, size=46)
-    if art_img: img_canvas.paste(art_img, (PAD, TOP_PAD))
-    else: _pixel_note(d, PAD + 10, TOP_PAD + 10, FG_MUTE)
-
-    lx = PAD + 46 + 14
+    The artwork used to live up here at 46px. It is the body of the panel now,
+    so all this row carries is the label and the equaliser — which is the only
+    thing on screen saying the song is playing rather than paused on the last
+    thing heard.
+    """
     f_lbl = _font("PressStart2P-Regular", 8)
-    d.text((lx, TOP_PAD + 10), label, font=f_lbl, fill=label_color, anchor="la")
+    d.text((PAD, HEAD_Y), label, font=f_lbl, fill=label_color, anchor="la")
 
-    bar_y = TOP_PAD + 24
+    lx = W - PAD - 21           # four 3px bars on a 6px pitch
+    bar_y = HEAD_Y - 4
     if label_color == ACCENT_MUSIC:
         t = _time.time() * 12
         hgts = [
@@ -175,29 +188,35 @@ def _draw_head(d, label, label_color, eq_color, img_canvas, art_url):
         bx = lx + i * 6
         d.rectangle([bx, bar_y + (14 - hgt), bx + 3, bar_y + 14], fill=eq_color)
 
-def _empty_progress(d):
-    by = H - 56
-    d.rectangle([PAD, by - 1, W - PAD, by + 1], fill=LINE)
-    f_lbl = _font("PressStart2P-Regular", 8)
-    d.text((PAD, by + 14), "0:00", font=f_lbl, fill=FG_DIM, anchor="la")
-    d.text((W - PAD, by + 14), "0:00", font=f_lbl, fill=FG_DIM, anchor="ra")
+def _draw_art(img_canvas, d, art_url):
+    """The cover, or the empty plate that stands in for it."""
+    # -1 on both far edges: rectangle() is inclusive of its corners, so without
+    # it the backing plate is ART+1 wide and sits a pixel left of centre while
+    # the artwork pasted on top of it does not.
+    d.rectangle([ART_X, ART_TOP, ART_X + ART - 1, ART_TOP + ART - 1], fill=BG2)
+    art_img = _get_clean_album(art_url, size=ART)
+    if art_img:
+        img_canvas.paste(art_img, (ART_X, ART_TOP))
+    else:
+        # The note glyph is drawn at its fixed ~24px and centred in the plate
+        # rather than scaled up to fill it: a blown-up placeholder reads as a
+        # broken image, a small one in a lot of space reads as empty.
+        _pixel_note(d, ART_X + (ART - 24) // 2, ART_TOP + (ART - 26) // 2, FG_DIM)
 
-def _render_not_configured(img, d):
-    _draw_head(d, "NOW PLAYING", FG_MUTE, FG_DIM, img, None)
+def _render_placeholder(img, d, headline, note):
+    """Not-configured and silent are one panel with different words: an empty
+    plate where the cover goes, and the reason underneath it."""
+    _draw_head(d, "NOW PLAYING", FG_MUTE, FG_DIM)
+    _draw_art(img, d, None)
     f_lbl = _font("PressStart2P-Regular", 8)
-    d.text((PAD, 150), "NOT CONFIGURED", font=f_lbl, fill=FG_MUTE, anchor="la")
-    d.text((PAD, 174), "Check API keys", font=f_lbl, fill=FG_DIM, anchor="la")
-    _empty_progress(d)
+    d.text((W // 2, CAP_TOP + 4), headline, font=f_lbl, fill=FG_MUTE, anchor="ma")
+    d.text((W // 2, CAP_TOP + 26), note, font=f_lbl, fill=FG_DIM, anchor="ma")
     return img
 
-def _render_idle(img, d):
-    _draw_head(d, "NOW PLAYING", FG_MUTE, FG_DIM, img, None)
-    f_lbl = _font("PressStart2P-Regular", 8)
-    d.text((PAD, 150), "SILENT", font=f_lbl, fill=FG_MUTE, anchor="la")
-    d.text((PAD, 174), "Play some music...", font=f_lbl, fill=FG_DIM, anchor="la")
-    _empty_progress(d)
-    return img
-
+# album, elapsed and duration are still accepted so callers that pass them keep
+# working, but nothing draws them. The cover IS the album, and the progress bar
+# and its 1:23/4:04 row came off with it: this panel is a now-playing card, and
+# a card says what is playing, not how far through it you are.
 def render(track=None, artist=None, album=None, elapsed=None, duration=None):
     img = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(img)
@@ -209,52 +228,41 @@ def render(track=None, artist=None, album=None, elapsed=None, duration=None):
             data = {"status": "not_configured"}
         status = data.get("status", "not_configured")
 
-        if status == "not_configured": return _render_not_configured(img, d)
-        if status != "playing": return _render_idle(img, d)
+        if status == "not_configured":
+            return _render_placeholder(img, d, "NOT CONFIGURED", "CHECK API KEYS")
+        if status != "playing":
+            return _render_placeholder(img, d, "SILENT", "PLAY SOMETHING")
 
         track    = data.get("track", "")
         artist   = data.get("artist", "")
-        album    = data.get("album", "")
         art_url  = data.get("image_url", "")
-        elapsed  = data.get("progress_ms", 0) / 1000.0
-        duration = data.get("duration_ms", 0) / 1000.0
 
     track = (track or "Midnight City")
     artist = (artist or "M83")
-    album = (album or "Hurry Up, We're Dreaming")
-    elapsed = elapsed if elapsed is not None else 83
-    duration = duration if duration is not None else 244
 
-    f_lbl   = _font("VT323-Regular", 34)
+    f_title = _font("VT323-Regular", 26)
     f_sub   = _font("VT323-Regular", 20)
-    f_tiny  = _font("VT323-Regular", 16)
-
-    f_time  = _font("PressStart2P-Regular", 8)
 
     art_url = _resolve_art(art_url, track, artist)
-    _draw_head(d, "NOW PLAYING", ACCENT_MUSIC, ACCENT_MUSIC, img, art_url)
+    _draw_head(d, "NOW PLAYING", ACCENT_MUSIC, ACCENT_MUSIC)
+    _draw_art(img, d, art_url)
 
     inner = W - 2 * PAD
 
-    y = 142
-    for line in _title_lines(d, str(track).upper(), f_lbl, inner):
-        d.text((PAD, y), line, font=f_lbl, fill=FG, anchor="la")
+    # Centred under the cover, and the artist follows the title rather than
+    # sitting at a fixed y — otherwise a one-line title leaves the two of them
+    # a whole line apart and they stop reading as one caption.
+    y = CAP_TOP
+    for line in _title_lines(d, str(track).upper(), f_title, inner):
+        d.text((W // 2, y), line, font=f_title, fill=FG, anchor="ma")
         y += TITLE_LINE_H
-    # A one-line title leaves these exactly where they were; a two-line one
-    # pushes them down 30px, which the slack above the progress bar absorbs.
-    d.text((PAD, y), _truncate(d, str(artist).upper(), f_sub, inner), font=f_sub, fill=FG_MUTE, anchor="la")
-    d.text((PAD, y + 20), _truncate(d, str(album).upper(), f_tiny, inner), font=f_tiny, fill=FG_DIM, anchor="la")
-
-    by = H - 56
-    d.rectangle([PAD, by - 1, W - PAD, by + 1], fill=LINE)
-    if duration > 0:
-        frac = max(0.0, min(1.0, elapsed / duration))
-        kx = PAD + int((W - 2 * PAD) * frac)
-        d.rectangle([PAD, by - 1, kx, by + 1], fill=ACCENT_MUSIC)
-        d.rectangle([kx - 3, by - 3, kx + 3, by + 3], fill=ACCENT_MUSIC)
-
-        d.text((PAD, by + 14), _mmss(elapsed), font=f_time, fill=FG_MUTE, anchor="la")
-        d.text((W - PAD, by + 14), _mmss(duration), font=f_time, fill=FG_MUTE, anchor="ra")
+    # The clock's date amber, not FG_MUTE. Grey is the right weight for a
+    # caption on a bright panel and disappears on this one — the artist sits
+    # under a photograph, and #6B6B6B against album art is unreadable from a
+    # desk away. This puts a second accent on the screen, which the design
+    # system otherwise avoids, but legibility outranks that here.
+    d.text((W // 2, y + CAP_GAP), _truncate(d, str(artist).upper(), f_sub, inner),
+           font=f_sub, fill=ACCENT_WARM, anchor="ma")
     return img
 
 
@@ -262,7 +270,7 @@ if __name__ == "__main__":
     # ponytail: offline self-check — the wrap is the only real logic on this
     # panel, and checking it needs no album art, no network and no display.
     _d = ImageDraw.Draw(Image.new("RGB", (W, H)))
-    _f = _font("VT323-Regular", 34)
+    _f = _font("VT323-Regular", 26)
     _inner = W - 2 * PAD
     _lines = lambda t: _title_lines(_d, t.upper(), _f, _inner)
 
@@ -276,4 +284,13 @@ if __name__ == "__main__":
     for _t in ("Midnight City", "Everything In Its Right Place", _long):
         for _ln in _lines(_t):
             assert _tw(_d, _ln, _f) <= _inner, f"{_ln!r} overflows the panel"
-    print("music title wrap ok")
+    # A two-line title is the tallest this panel gets, and with the progress
+    # row gone the bottom gutter is all that is left to run out of.
+    _caption_bottom = CAP_TOP + TITLE_LINES * TITLE_LINE_H + CAP_GAP + 20
+    assert _caption_bottom <= H - PAD, \
+        f"a two-line title runs off the bottom ({_caption_bottom} vs {H - PAD})"
+    assert ART_TOP + ART < CAP_TOP, "the cover overlaps its own caption"
+    assert ART_X >= 0 and ART_X + ART <= W, "the cover is wider than the panel"
+    assert W - (ART_X + ART) == ART_X, "the cover is off centre — is ART odd?"
+    assert ART_TOP - 34 >= 20, "the cover is crowding the header"
+    print("music title wrap + layout ok")
