@@ -48,7 +48,6 @@ import widgets.weather as widget_weather
 import widgets.music as widget_music
 import widgets.tasks as widget_tasks
 import widgets.gif as widget_gif
-import widgets.offline as widget_offline
 import widgets.timer as widget_timer
 import widgets.calendar as widget_calendar
 import widgets.quote as widget_quote
@@ -64,12 +63,10 @@ WIDGETS = {
     "music":   widget_music.render,
     "tasks":   widget_tasks.render,
     "gif":     widget_gif.render,
-    "offline": widget_offline.render,
     "quote":   widget_quote.render,
     "pet":     widget_pet.render,
 }
 
-_IS_ONLINE = True
 _KEY_NUM = {"screen1": 1, "screen2": 2, "screen3": 3}
 
 CAL_SCREEN = "screen1"
@@ -99,6 +96,7 @@ _FIRED = set()
 ALARM_FILE = "/dev/shm/desky_alarm"          # exists == ringing; wake_word.py rings on it
 ALARM_CMD_FILE = "/dev/shm/desky_alarm_cmd"  # "dismiss" | "snooze", written by encoder.py
 REMINDER_FILE = "/dev/shm/desky_reminder"    # holds the text; wake_word.py speaks it twice
+ANNOUNCE_FILE = "/dev/shm/desky_announce"    # "offline" | "online"; wake_word.py speaks it
 
 # Must match alarmRingCap in the backend's internal/handlers/scheduled.go. Two
 # copies, because neither side can ask the other at the moment it matters.
@@ -352,16 +350,70 @@ def fetch_config_loop():
             fails = 0
         else: time.sleep(3)
 
+# How many failed probes in a row before Desky calls it an outage. A Zero 2W on
+# wifi drops one regularly, and one dropped probe announcing an outage — then
+# announcing the recovery ten seconds later — is worse than saying nothing.
+NET_FAIL_STREAK = 2
+
+
+def _announce(key):
+    """Hand one spoken line to the voice service, over the /dev/shm flag file
+    the alarms and reminders already use. One writer, one speaker.
+
+    A key, not a sentence: the line about losing the internet has to be spoken
+    at the moment the TTS endpoint is the thing that cannot be reached, so what
+    plays is a WAV recorded ahead of time. See ANNOUNCE_WAVS in wake_word.py.
+    """
+    try:
+        with open(ANNOUNCE_FILE, "w") as f: f.write(key)
+        print(f"[net] {key}")
+    except OSError as e:
+        print(f"[net] could not announce {key}: {e}")
+
+
+def _net_verdict(probe_ok, was_online, fails):
+    """Fold one probe result into (is_online, fails, announcement or None).
+
+    Split out from the socket so the debounce can be checked without a network
+    — see test_connectivity.py.
+
+    Going offline takes NET_FAIL_STREAK failures; coming back takes one. The
+    asymmetry is deliberate: a failed probe is weak evidence of an outage, but
+    a successful one is proof the internet is there, and making somebody wait
+    another ten seconds to hear so is only slower.
+    """
+    if probe_ok:
+        return True, 0, (None if was_online else "online")
+    fails += 1
+    if was_online and fails >= NET_FAIL_STREAK:
+        return False, fails, "offline"
+    return was_online, fails, None
+
+
 def connectivity_loop():
-    global _IS_ONLINE
+    """Say when the internet goes and when it comes back. Nothing on screen
+    depends on this any more.
+
+    The screens used to be replaced wholesale by a NO INTERNET card. They are
+    not: every widget already falls back to its own last-known data, so a dead
+    wifi leaves the clock ticking, the pet on its last state and the quote on
+    the last one fetched — all of which are more use than a red card saying
+    what the frozen weather already implies. Being told once, out loud, is the
+    part a glance at the desk cannot give you, and that is all this does now.
+    """
+    online = True
+    fails = 0
     while True:
         try:
             socket.setdefaulttimeout(3)
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             s.connect(("8.8.8.8", 53))
             s.close()
-            _IS_ONLINE = True
-        except Exception: _IS_ONLINE = False
+            probe_ok = True
+        except Exception:
+            probe_ok = False
+        online, fails, say = _net_verdict(probe_ok, online, fails)
+        if say: _announce(say)
         time.sleep(10)
 
 def heartbeat_loop():
@@ -704,12 +756,6 @@ def screen_loop(panel, key):
                 set_backlight(True)
             except Exception: pass
             sleeping = False
-
-        if not _IS_ONLINE:
-            try: panel.show(widget_offline.render())
-            except Exception: pass
-            time.sleep(1.0)
-            continue
 
         now = time.time()
         

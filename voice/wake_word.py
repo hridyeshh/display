@@ -707,12 +707,64 @@ def speak_reminder():
         log(f"could not remove {REMINDER_FILE}: {e}")
 
 
-def alarm_watch_loop():
-    """Ring while the alarm flag is up, and speak reminders as they appear.
+# Losing the internet is worth saying out loud, and it is the one line that
+# cannot be fetched when it is needed — /voice/speech is on the far side of the
+# connection that just died. So both lines are recorded once and shipped, the
+# same call alarm.wav makes for the same reason: rendered from this very
+# endpoint on a machine that had a network, so it is still Desky's own voice.
+#
+#   curl -sX POST "$DESKY_BACKEND/voice/speech" -H 'Content-Type: application/json' \
+#        -d '{"text":"I have lost the internet. I will keep going with what I have."}' \
+#        -o voice/net_offline.wav
+#   curl -sX POST "$DESKY_BACKEND/voice/speech" -H 'Content-Type: application/json' \
+#        -d '{"text":"Internet is back."}' -o voice/net_online.wav
+ANNOUNCE_FILE = "/dev/shm/desky_announce"
+ANNOUNCE_WAVS = {
+    "offline": SCRIPT_DIR / "net_offline.wav",
+    "online":  SCRIPT_DIR / "net_online.wav",
+}
 
-    Both live on this thread because both end in aplay and the speaker takes one
-    at a time. An alarm wins: a reminder arriving mid-ring waits for the flag to
-    drop, which is the right order — the ringing thing is the urgent one.
+
+def speak_announcement():
+    """Play the WAV main.py asked for, then drop the flag.
+
+    Unlike a reminder this says its piece once. It is a status change, not
+    something you were asked to remember, and the screens carry on showing what
+    they were showing — so a second pass would be nagging about a fact the desk
+    is already living with.
+    """
+    try:
+        with open(ANNOUNCE_FILE) as f:
+            key = f.read().strip()
+    except Exception:
+        key = ""
+
+    path = ANNOUNCE_WAVS.get(key)
+    if path is not None and path.exists():
+        if _play(path.read_bytes()):
+            log(f"announced {key}")
+    elif key:
+        # No TTS fallback: the offline case is precisely when it would fail, and
+        # a half-working announcement is not worth the branch.
+        log(f"no audio for announcement {key!r} — expected {path}")
+
+    try:
+        os.remove(ANNOUNCE_FILE)
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        log(f"could not remove {ANNOUNCE_FILE}: {e}")
+
+
+def alarm_watch_loop():
+    """Ring while the alarm flag is up; speak reminders and announcements as
+    they appear.
+
+    All three live on this thread because all three end in aplay and the
+    speaker takes one at a time. An alarm wins: a reminder arriving mid-ring
+    waits for the flag to drop, which is the right order — the ringing thing is
+    the urgent one. An announcement comes last of the three, because news about
+    the wifi can wait for whatever is already talking.
     """
     ringing = False
     while True:
@@ -727,6 +779,9 @@ def alarm_watch_loop():
                     ringing = False
                 if os.path.exists(REMINDER_FILE):
                     speak_reminder()
+                    continue
+                if os.path.exists(ANNOUNCE_FILE):
+                    speak_announcement()
                     continue
                 time.sleep(0.5)
                 continue
