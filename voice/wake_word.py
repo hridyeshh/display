@@ -59,7 +59,21 @@ MIC_GAIN = float(os.environ.get("DESKY_MIC_GAIN", "1.0"))
 # openWakeWord score that counts as a hit. The custom hey_desky model is
 # trained on a small sample set, so this is the first knob to turn if it
 # either misses real triggers (lower) or fires at ordinary speech (raise).
-DETECTION_THRESHOLD = 0.4
+#
+# 0.5, not 0.4: on the Pi 4 desk build, room chatter crossed 0.4 at 0.406 and
+# 0.408 within a minute, while a real "hey desky" at arm's length scored 0.91.
+# Host-local because it is a fact about the room and the mic as much as about
+# the model — set DESKY_WAKE_THRESHOLD in /etc/desky.env to tune it in place.
+DETECTION_THRESHOLD = float(os.environ.get("DESKY_WAKE_THRESHOLD", "0.5"))
+
+# How long detection stays deaf after the speaker stops. Every answer says
+# "Desky", the mic sits an arm's length from the speaker, and the model's
+# window still holds the last ~1.3s of what it heard — so without this Desky
+# wakes on its own reply, records itself and answers that, round and round.
+PLAYBACK_TAIL_SEC = 1.5
+
+# Monotonic time before which a detection is ignored; inf while _play() runs.
+deaf_until = 0.0
 
 # Below the threshold but worth logging, so misses leave evidence. Not a second
 # threshold — nothing fires off this, it only writes a line.
@@ -489,8 +503,15 @@ def _play(wav):
     raised: both callers are on threads where an exception would take down more
     than the sound.
     """
-    p = subprocess.run(["aplay", "-D", SPEAKER_DEVICE, "-q", "-"],
-                       input=amplify(wav), stderr=subprocess.PIPE)
+    # ponytail: one deadline, not a count of plays in flight — a second overlapping
+    # play fails on the busy device anyway, so the first one's tail is the right one.
+    global deaf_until
+    deaf_until = float("inf")
+    try:
+        p = subprocess.run(["aplay", "-D", SPEAKER_DEVICE, "-q", "-"],
+                           input=amplify(wav), stderr=subprocess.PIPE)
+    finally:
+        deaf_until = time.monotonic() + PLAYBACK_TAIL_SEC
     if p.returncode != 0:
         log(f"aplay failed: {p.stderr.decode(errors='replace')[:160]}")
         return False
@@ -968,6 +989,10 @@ def listen_forever():
                 # re-broadcast a state the screen is showing.
             else:
                 score = oww.predict(frame).get(label, 0.0)
+                # Still fed to the model so its window stays continuous; only the
+                # verdict is thrown away while Desky is hearing its own voice.
+                if time.monotonic() < deaf_until:
+                    score = 0.0
 
                 # An armed capture keeps buffering past the trigger, tracking the
                 # peak so the clip is filed under the best score the model gave
@@ -1082,6 +1107,17 @@ def selftest():
     assert abs(rms(loud) - 3000) < 1.0
     # Squaring int16 in-place would overflow and give a bogus small RMS.
     assert rms(np.full(FRAME_SAMPLES, 32000, dtype=np.int16)) > 31000
+
+    # Desky must not hear itself: deaf for the whole of a play and the tail after.
+    real_run, during = subprocess.run, []
+    subprocess.run = lambda *a, **k: (during.append(deaf_until),
+                                      subprocess.CompletedProcess(a, 0))[1]
+    try:
+        assert _play(b"not a wav")
+    finally:
+        subprocess.run = real_run
+    assert during == [float("inf")], f"detection live during playback: {during}"
+    assert deaf_until > time.monotonic(), "no deaf tail after playback"
 
     gate = SilenceGate()
     assert gate.needed == 31, gate.needed  # 2.5s / 80ms
