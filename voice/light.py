@@ -3,7 +3,8 @@
 
 WiZ bulbs take JSON over UDP on port 38899, addressed to the bulb directly, so
 this needs no cloud account and no vendor library — the entire protocol used
-here is one setPilot call and the reply it comes back with.
+here is one setPilot call and the reply it comes back with, plus a read-only
+getPilot sweep of the subnet to find the bulb again when its address moves.
 
 This lives on the Pi because it has to. The backend holds every secret and
 drives every other part of the exchange, but Railway is not on this network and
@@ -58,9 +59,9 @@ BULB_IP = os.environ.get("DESKY_BULB_IP", "")
 # than one WiZ bulb answers discovery — a lone bulb is found without being named.
 BULB_MAC = os.environ.get("DESKY_BULB_MAC", "").lower().replace(":", "").replace("-", "")
 
-# How long a discovery broadcast listens. The query goes out three times inside
-# it, because the bulb parks its radio between beacons and drops the first
-# packet after an idle spell — see REPLY_TIMEOUT_SEC below.
+# How long a discovery sweep listens, across its three passes over the subnet —
+# three because the bulb parks its radio between beacons and drops the first
+# packet after an idle spell. See REPLY_TIMEOUT_SEC below.
 DISCOVERY_SEC = 1.5
 
 # The address the last discovery found, so the broadcast is paid once per move
@@ -108,22 +109,74 @@ INT_PARAMS = ("dimming", "sceneId", "r", "g", "b", "temp")
 SPOKEN_UNREACHABLE = "I can't reach the light."
 
 
-def discover(timeout=DISCOVERY_SEC):
-    """Find the bulb by broadcasting a read-only getSystemConfig.
+def _local_ip():
+    """This host's LAN address. connect() on a UDP socket sends nothing — it only
+    asks the kernel which interface traffic would leave by, which is the one the
+    bulb shares."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.0.2.1", 9))  # TEST-NET-1: routable, never actually reached
+        return s.getsockname()[0]
+    finally:
+        s.close()
 
-    Returns (ip, reason). Only the query goes to the whole subnet: the setPilot
-    that follows is sent to the one address this returns, so a second WiZ bulb in
-    the house is never switched by accident. For the same reason two or more
-    bulbs with no DESKY_BULB_MAC to choose between them is a refusal, not a pick.
+
+def _arp_hosts(prefix, path="/proc/net/arp"):
+    """Addresses on prefix.0/24 the kernel has resolved — the hosts that exist.
+
+    Flags 0x0 is an entry still waiting on (or given up on) an ARP reply; any
+    other value means a MAC came back. No /proc (not Linux) reads as no hosts,
+    which leaves discovery at its first full pass rather than failing it.
     """
-    query = json.dumps({"method": "getSystemConfig", "params": {}}).encode()
+    try:
+        with open(path) as f:
+            rows = [line.split() for line in f.readlines()[1:]]
+    except OSError:
+        return []
+    return [r[0] for r in rows
+            if len(r) >= 3 and r[2] != "0x0" and r[0].rsplit(".", 1)[0] == prefix]
+
+
+def discover(timeout=DISCOVERY_SEC):
+    """Find the bulb by asking every address on this /24 for its getPilot.
+
+    Unicast, not broadcast: the desk bulb answers a getPilot sent to its own
+    address and ignores every broadcast — tried with registration and
+    getSystemConfig, to 255.255.255.255 and to the subnet's .255, not one reply.
+    254 one-line UDP packets a pass is still nothing on a LAN.
+
+    Returns (ip, reason). The query is read-only; the setPilot that follows goes
+    to the one address this returns, so a second WiZ bulb in the house is never
+    switched by accident. For the same reason two or more bulbs with no
+    DESKY_BULB_MAC to choose between them is a refusal, not a pick.
+
+    ponytail: assumes a /24, which is what home routers hand out; read the real
+    prefix from `ip -j addr` if this ever has to run on a bigger LAN.
+    """
+    try:
+        prefix = _local_ip().rsplit(".", 1)[0]
+    except OSError as e:
+        return "", f"cannot tell which LAN to sweep: {e}"
+
+    query = json.dumps({"method": "getPilot", "params": {}}).encode()
     found = {}  # mac -> ip
+    targets = [f"{prefix}.{host}" for host in range(1, 255)]
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        # Every packet to an address nobody holds sits charged to this socket
+        # until ARP gives up (~3s), and one full pass is enough to fill the
+        # default send buffer and block sendto. The kernel clamps this request to
+        # wmem_max and doubles it, which needs no root and holds a pass.
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)
         sock.settimeout(timeout / 3)
+        # Three passes: the bulb parks its radio and drops the first packet after
+        # an idle spell, the same flake SEND_ATTEMPTS exists for.
         for _ in range(3):
-            sock.sendto(query, ("255.255.255.255", WIZ_PORT))
+            for ip in targets:
+                try:
+                    sock.sendto(query, (ip, WIZ_PORT))
+                except OSError:
+                    pass  # one unroutable address must not end the sweep
             try:
                 while True:
                     raw, (addr, _port) = sock.recvfrom(1024)
@@ -131,21 +184,24 @@ def discover(timeout=DISCOVERY_SEC):
                         found[json.loads(raw)["result"]["mac"].lower()] = addr
                     except (ValueError, KeyError, TypeError, AttributeError):
                         continue  # not a WiZ reply; ignore it
-            except socket.timeout:
-                pass
-    except OSError as e:
-        return "", f"discovery broadcast failed: {e}"
+            except OSError:
+                pass  # the timeout that ends this pass
+            # Later passes go only to hosts that answered ARP. Re-sending to all
+            # 254 fills the socket's send buffer with packets queued on addresses
+            # that will never resolve, and sendto then blocks until the kernel
+            # gives up on them — three full passes measured 19.9s on the Pi.
+            targets = [ip for ip in _arp_hosts(prefix) if ip not in found.values()]
     finally:
         sock.close()
 
     if BULB_MAC:
         if BULB_MAC in found:
             return found[BULB_MAC], ""
-        return "", f"no bulb with mac {BULB_MAC} answered discovery (saw {found or 'none'})"
+        return "", f"no bulb with mac {BULB_MAC} on {prefix}.0/24 (saw {found or 'none'})"
     if len(found) == 1:
         return next(iter(found.values())), ""
     if not found:
-        return "", "no WiZ bulb answered discovery — is it powered and on this WiFi?"
+        return "", f"no WiZ bulb answered on {prefix}.0/24 — is it powered and on this WiFi?"
     return "", f"{len(found)} bulbs answered {found}; set DESKY_BULB_MAC to pick one"
 
 
@@ -428,10 +484,14 @@ def _selftest():
     finally:
         discover, _send, BULB_IP, _found_ip = real_discover, real_send, real_ip, ""
 
-    # discover() itself: one bulb is picked; two with no MAC to tell them apart
+    # discover() itself: the sweep reaches every host on the /24 and never the
+    # broadcast address; one bulb is picked; two with no MAC to tell them apart
     # is refused, because guessing would switch a light in another room.
-    def replying_socket(replies):
+    def lan(bulbs):
+        """A socket on a LAN where only `bulbs` (ip -> reply bytes) answer."""
         class S:
+            swept = set()
+
             def __init__(self, *a):
                 self.queue = []
 
@@ -445,8 +505,10 @@ def _selftest():
                 pass
 
             def sendto(self, payload, addr):
-                assert addr[0] == "255.255.255.255" and b"getSystemConfig" in payload
-                self.queue = list(replies)
+                assert b"getPilot" in payload and addr[1] == WIZ_PORT, (payload, addr)
+                S.swept.add(addr[0])
+                if addr[0] in bulbs:
+                    self.queue.append((bulbs[addr[0]], addr))
 
             def recvfrom(self, n):
                 if not self.queue:
@@ -454,17 +516,34 @@ def _selftest():
                 return self.queue.pop(0)
         return S
 
-    def wiz(mac, ip):
-        return (json.dumps({"result": {"mac": mac}}).encode(), (ip, WIZ_PORT))
+    def wiz(mac):
+        return json.dumps({"result": {"mac": mac}}).encode()
 
+    # _arp_hosts: only resolved entries on this /24 count as hosts worth a re-ask.
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".arp", delete=False) as f:
+        f.write("IP address       HW type     Flags       HW address            Mask     Device\n"
+                "10.0.0.9         0x1         0x2         a8:bb:50:00:00:01     *        wlan0\n"
+                "10.0.0.7         0x1         0x0         00:00:00:00:00:00     *        wlan0\n"
+                "10.1.0.4         0x1         0x2         dc:a6:32:00:00:02     *        wlan0\n")
     try:
-        socket.socket = replying_socket([wiz("a8bb50000001", "10.0.0.9"), (b"junk", ("10.0.0.3", 1))])
-        assert discover() == ("10.0.0.9", ""), discover()
-        socket.socket = replying_socket([wiz("a8bb50000001", "10.0.0.9"), wiz("a8bb50000002", "10.0.0.8")])
+        assert _arp_hosts("10.0.0", f.name) == ["10.0.0.9"], _arp_hosts("10.0.0", f.name)
+        assert _arp_hosts("10.0.0", f.name + ".missing") == []
+    finally:
+        os.unlink(f.name)
+
+    global _local_ip
+    real_local_ip = _local_ip
+    try:
+        _local_ip = lambda: "10.0.0.20"
+        socket.socket = net = lan({"10.0.0.9": wiz("a8bb50000001"), "10.0.0.3": b"junk"})
+        assert discover() == ("10.0.0.9", "")
+        assert len(net.swept) == 254 and "10.0.0.255" not in net.swept, sorted(net.swept)[:3]
+        socket.socket = lan({"10.0.0.9": wiz("a8bb50000001"), "10.0.0.8": wiz("a8bb50000002")})
         ip, why = discover()
         assert ip == "" and "DESKY_BULB_MAC" in why, (ip, why)
     finally:
-        socket.socket = real_socket
+        socket.socket, _local_ip = real_socket, real_local_ip
 
     # The CLI has to build the same envelope the backend does, or bench-testing a
     # scene proves nothing about the path the voice loop takes.
