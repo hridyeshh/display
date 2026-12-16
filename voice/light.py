@@ -48,9 +48,25 @@ WIZ_PORT = 38899
 # names in wake_word.py: it belongs to this network, not to this program. Set it
 # in the systemd unit on the Pi, the way CALENDAR_ICS_URL is.
 #
-# Empty means no bulb is configured, which is a clean skip rather than a crash —
-# a Pi with no bulb on its network still answers questions.
+# Only a first guess now. When nothing answers there — DHCP handed the bulb a new
+# lease, or this was never set — set_pilot() asks the network where the bulb is
+# and uses that instead, so a moved bulb costs one slow command, not an edit to
+# /etc/desky.env.
 BULB_IP = os.environ.get("DESKY_BULB_IP", "")
+
+# The bulb's MAC, as the WiZ app shows it; colons optional. Only needed when more
+# than one WiZ bulb answers discovery — a lone bulb is found without being named.
+BULB_MAC = os.environ.get("DESKY_BULB_MAC", "").lower().replace(":", "").replace("-", "")
+
+# How long a discovery broadcast listens. The query goes out three times inside
+# it, because the bulb parks its radio between beacons and drops the first
+# packet after an idle spell — see REPLY_TIMEOUT_SEC below.
+DISCOVERY_SEC = 1.5
+
+# The address the last discovery found, so the broadcast is paid once per move
+# rather than once per command. Per process: main.py and wake_word.py each find
+# it for themselves the first time they need it.
+_found_ip = ""
 
 # How long to wait for the bulb to confirm one attempt.
 #
@@ -92,19 +108,84 @@ INT_PARAMS = ("dimming", "sceneId", "r", "g", "b", "temp")
 SPOKEN_UNREACHABLE = "I can't reach the light."
 
 
+def discover(timeout=DISCOVERY_SEC):
+    """Find the bulb by broadcasting a read-only getSystemConfig.
+
+    Returns (ip, reason). Only the query goes to the whole subnet: the setPilot
+    that follows is sent to the one address this returns, so a second WiZ bulb in
+    the house is never switched by accident. For the same reason two or more
+    bulbs with no DESKY_BULB_MAC to choose between them is a refusal, not a pick.
+    """
+    query = json.dumps({"method": "getSystemConfig", "params": {}}).encode()
+    found = {}  # mac -> ip
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.settimeout(timeout / 3)
+        for _ in range(3):
+            sock.sendto(query, ("255.255.255.255", WIZ_PORT))
+            try:
+                while True:
+                    raw, (addr, _port) = sock.recvfrom(1024)
+                    try:
+                        found[json.loads(raw)["result"]["mac"].lower()] = addr
+                    except (ValueError, KeyError, TypeError, AttributeError):
+                        continue  # not a WiZ reply; ignore it
+            except socket.timeout:
+                pass
+    except OSError as e:
+        return "", f"discovery broadcast failed: {e}"
+    finally:
+        sock.close()
+
+    if BULB_MAC:
+        if BULB_MAC in found:
+            return found[BULB_MAC], ""
+        return "", f"no bulb with mac {BULB_MAC} answered discovery (saw {found or 'none'})"
+    if len(found) == 1:
+        return next(iter(found.values())), ""
+    if not found:
+        return "", "no WiZ bulb answered discovery — is it powered and on this WiFi?"
+    return "", f"{len(found)} bulbs answered {found}; set DESKY_BULB_MAC to pick one"
+
+
 def set_pilot(params, ip=None, timeout=REPLY_TIMEOUT_SEC):
-    """Send one setPilot and wait for the bulb to confirm it.
+    """Send one setPilot to the bulb, finding it first if it has moved.
+
+    An explicit ip is used as given. Otherwise the last address found, or
+    DESKY_BULB_IP, is tried first; if nothing answers there the network is asked
+    where the bulb is now and the command goes there instead.
 
     Returns (ok, reason, spoken): a log line and a sentence to say out loud, the
-    second because only this function knows *which* failure happened. Never
+    second because only this module knows *which* failure happened. Never
     raises — this runs on the voice loop's worker thread, where an exception
     would take down the thread that also plays the spoken reply, so a light that
     failed to dim would cost you the answer too.
     """
-    ip = ip or BULB_IP
-    if not ip:
-        return False, "DESKY_BULB_IP is not set", "The light isn't set up yet."
+    global _found_ip
+    if ip:
+        return _send(params, ip, timeout)
 
+    hint, why_hint = _found_ip or BULB_IP, ""
+    if hint:
+        ok, reason, spoken = _send(params, hint, timeout)
+        # A refusal or a garbled reply came from a bulb that is right there;
+        # looking for it somewhere else would not change the answer.
+        if ok or spoken != SPOKEN_UNREACHABLE:
+            return ok, reason, spoken
+        why_hint = reason + "; "
+
+    found, why = discover()
+    if not found:
+        return False, why_hint + why, SPOKEN_UNREACHABLE
+    if found == hint:
+        return False, why_hint + f"discovery found it at {hint} again", SPOKEN_UNREACHABLE
+    _found_ip = found
+    return _send(params, found, timeout)
+
+
+def _send(params, ip, timeout):
+    """Send one setPilot to ip and wait for the bulb to confirm it."""
     payload = json.dumps({"method": "setPilot", "params": params}).encode()
     raw = None
     for _ in range(SEND_ATTEMPTS):
@@ -316,10 +397,74 @@ def _selftest():
     finally:
         socket.socket = real_socket
 
-    # A missing IP has to fail rather than broadcast, and name the knob to turn.
-    ok, reason, spoken = set_pilot({"state": True}, ip="")
-    assert not ok and "DESKY_BULB_IP" in reason, reason
-    assert spoken
+    # A bulb that moved is found again, and the command lands at the new address
+    # — never broadcast. Only discover() and _send() are faked; set_pilot's own
+    # routing is what is under test.
+    global discover, _send, _found_ip, BULB_IP
+    real_discover, real_send, real_ip = discover, _send, BULB_IP
+    sends = []
+
+    def send_only_new(params, ip, timeout):
+        sends.append(ip)
+        if ip == "10.0.0.9":
+            return True, "", ""
+        return False, f"no reply from {ip}", SPOKEN_UNREACHABLE
+
+    try:
+        _send, BULB_IP, _found_ip = send_only_new, "10.0.0.5", ""
+        discover = lambda timeout=None: ("10.0.0.9", "")
+        ok, reason, _ = set_pilot({"state": True})
+        assert ok, reason
+        assert sends == ["10.0.0.5", "10.0.0.9"], sends
+        # Remembered: the next command goes straight to the new address.
+        sends.clear()
+        assert set_pilot({"state": True})[0] and sends == ["10.0.0.9"], sends
+
+        # Nothing anywhere: fails out loud, with the reason in the log.
+        _found_ip = ""
+        discover = lambda timeout=None: ("", "no WiZ bulb answered discovery")
+        ok, reason, spoken = set_pilot({"state": True})
+        assert not ok and "discovery" in reason and spoken == SPOKEN_UNREACHABLE, reason
+    finally:
+        discover, _send, BULB_IP, _found_ip = real_discover, real_send, real_ip, ""
+
+    # discover() itself: one bulb is picked; two with no MAC to tell them apart
+    # is refused, because guessing would switch a light in another room.
+    def replying_socket(replies):
+        class S:
+            def __init__(self, *a):
+                self.queue = []
+
+            def setsockopt(self, *a):
+                pass
+
+            def settimeout(self, t):
+                pass
+
+            def close(self):
+                pass
+
+            def sendto(self, payload, addr):
+                assert addr[0] == "255.255.255.255" and b"getSystemConfig" in payload
+                self.queue = list(replies)
+
+            def recvfrom(self, n):
+                if not self.queue:
+                    raise socket.timeout()
+                return self.queue.pop(0)
+        return S
+
+    def wiz(mac, ip):
+        return (json.dumps({"result": {"mac": mac}}).encode(), (ip, WIZ_PORT))
+
+    try:
+        socket.socket = replying_socket([wiz("a8bb50000001", "10.0.0.9"), (b"junk", ("10.0.0.3", 1))])
+        assert discover() == ("10.0.0.9", ""), discover()
+        socket.socket = replying_socket([wiz("a8bb50000001", "10.0.0.9"), wiz("a8bb50000002", "10.0.0.8")])
+        ip, why = discover()
+        assert ip == "" and "DESKY_BULB_MAC" in why, (ip, why)
+    finally:
+        socket.socket = real_socket
 
     # The CLI has to build the same envelope the backend does, or bench-testing a
     # scene proves nothing about the path the voice loop takes.

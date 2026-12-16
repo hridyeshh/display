@@ -146,11 +146,12 @@ if [ ! -f /etc/desky.env ]; then
 # Host-local settings for the desky and desky-voice services.
 # Edit, then: sudo systemctl restart desky desky-voice
 #
-# The WiZ bulb's address on this LAN. Without it every light command is refused,
-# because a blank address would otherwise broadcast setPilot at the whole subnet.
-# Give the bulb a DHCP reservation — it answers UDP at whatever address it has,
-# and a lease that moves breaks this silently.
+# The WiZ bulb is found on the LAN by itself, and found again if its address
+# moves, so both of these are optional. DESKY_BULB_IP is only a first guess that
+# skips one discovery after boot. DESKY_BULB_MAC (from the WiZ app) is needed only
+# when more than one WiZ bulb is on this network — Desky refuses to guess.
 #DESKY_BULB_IP=192.168.0.5
+#DESKY_BULB_MAC=a8:bb:50:12:34:56
 
 # Extra playback gain, on top of the mixer this script already put at 100%.
 # 1.0 is off. Raise it if the desk is still quiet — it clips the loud parts
