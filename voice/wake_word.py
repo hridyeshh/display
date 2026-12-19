@@ -1029,6 +1029,7 @@ def listen_forever():
     preroll = deque(maxlen=int(PREROLL_SEC / FRAME_SEC))
     before = deque(maxlen=int(BEFORE_SEC / FRAME_SEC))
     last_fire = 0.0
+    last_look = time.monotonic()
     last_near_miss = 0.0
     last_capture = 0.0
     # Frames still owed to an armed capture, and the best score seen since it was
@@ -1065,11 +1066,14 @@ def listen_forever():
 
             frames_seen += 1
             # learn.py cannot restart a service without sudo, so the service
-            # looks for itself, once a minute. Not while anything is ringing or
+            # looks for itself, once a minute. By the clock, because frames_seen
+            # starts over with every recording. Not while anything is ringing or
             # speaking: leaving would cut it off.
-            if (frames_seen % 750 == 0 and find_model() != model_path
-                    and time.monotonic() > deaf_until and not os.path.exists(ALARM_FILE)):
-                raise SystemExit(f"model changed to {Path(find_model()).stem} — restarting to load it")
+            if (time.monotonic() - last_look > 60 and time.monotonic() > deaf_until
+                    and not os.path.exists(ALARM_FILE)):
+                last_look = time.monotonic()
+                if find_model() != model_path:
+                    raise SystemExit(f"model changed to {Path(find_model()).stem} — restarting to load it")
             if frames_seen % 25 == 0:  # ~2s of audio
                 lag = (time.monotonic() - started) - frames_seen * FRAME_SEC
                 if lag > 1.0:

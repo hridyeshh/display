@@ -160,6 +160,7 @@ def cut(row):
 
 # --- one round --------------------------------------------------------------
 def pull():
+    subprocess.run([*SSH, "mkdir -p wakeword-learning"], check=True)      # nobody may have called it yet
     for src, dst in (("display/voice/recordings/", AUDIO / "display/voice/recordings"),
                      ("wakeword-near-misses/", AUDIO / "wakeword-near-misses"), ("wakeword-learning/", USED)):
         dst.mkdir(parents=True, exist_ok=True)
@@ -317,8 +318,14 @@ def daily():
         return
     subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
     print(time.strftime("\n%Y-%m-%d %H:%M"), flush=True)
-    once(rest)
-    stamp.touch()      # after, not before: a Pi that was switched off gets another try
+    try:
+        once(rest)
+    except subprocess.CalledProcessError as e:
+        # No stamp, so a Pi that was switched off gets another try. "No route to
+        # host" with the Pi up is macOS: System Settings, Privacy & Security,
+        # Local Network, and allow Python.
+        return print("stopped:", e, flush=True)
+    stamp.touch()
 
 
 def schedule():
