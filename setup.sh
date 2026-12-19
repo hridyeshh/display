@@ -75,7 +75,7 @@ fi
 
 # The wheel ships no weights. melspectrogram.onnx and embedding_model.onnx are
 # the shared frontend every wake model runs through, including our own
-# hey_desky.onnx, and without them Model() dies on NO_SUCHFILE. Idempotent —
+# desky_*.onnx, and without them Model() dies on NO_SUCHFILE. Idempotent —
 # it skips whatever is already on disk. Before the chown so root-written files
 # get handed back with the rest of the venv.
 echo "[setup] Fetching openWakeWord feature models..."

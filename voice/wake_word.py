@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Phase 3: listen for "hey desky", then record the question that follows.
+"""Listen for Desky's name, then send what was said around it.
 
-Runs forever under the desky-voice service. On detection it pokes the Railway
-API so screen2 flips to Byte's listening state immediately, records until the
-speaker stops, and drops a .wav in recordings/ for Phase 4 to transcribe.
+Runs forever under the desky-voice service. The name can fall anywhere — "Desky,
+lights off", "hey Desky", "turn the lights off, Desky" — so a recording starts a
+few seconds before it and runs until the speaker stops. Screen2 flips to Byte's
+listening state the moment the name is heard.
 
-No speech-to-text and no Claude here — this phase ends at the .wav.
+Hearing the name is not the same as being spoken to, and nothing at this end can
+tell the two apart. The server reads the transcript and decides, and when it was
+only the room talking it sends back nothing to say.
 """
 
 import io
@@ -56,15 +59,26 @@ MIC_DEVICE = os.environ.get("DESKY_MIC_DEVICE", "plughw:mic,0")
 # only if the mic is swapped for one with no capture control of its own.
 MIC_GAIN = float(os.environ.get("DESKY_MIC_GAIN", "1.0"))
 
-# openWakeWord score that counts as a hit. The custom hey_desky model is
-# trained on a small sample set, so this is the first knob to turn if it
-# either misses real triggers (lower) or fires at ordinary speech (raise).
+# Score that counts as hearing the name. The model is our own (voice/train), made
+# from some thirty thousand synthetic clips and a handful of real calls at this
+# desk, and exported so that 0.5 always means the same thing: about 1.5 false
+# wakes in an hour of other people talking without a break. 0.2 is about two,
+# 0.7 under one.
 #
-# 0.5, not 0.4: on the Pi 4 desk build, room chatter crossed 0.4 at 0.406 and
-# 0.408 within a minute, while a real "hey desky" at arm's length scored 0.91.
+# It is a knob for false wakes more than for missed ones. Clean speech lands at
+# one end or the other — all ten calls recorded at this desk score above 0.99 —
+# so a voice it keeps missing needs retraining, not a lower number.
 # Host-local because it is a fact about the room and the mic as much as about
 # the model — set DESKY_WAKE_THRESHOLD in /etc/desky.env to tune it in place.
 DETECTION_THRESHOLD = float(os.environ.get("DESKY_WAKE_THRESHOLD", "0.5"))
+
+# openWakeWord's own Silero VAD gate: a frame scores 0 unless speech was heard
+# 0.4-0.56s before it, i.e. while the name was being said. Costs 5.5 ms per 80 ms
+# frame on the Pi 4, on top of predict()'s 55. Of 451 clips of this room with
+# nobody calling, the model alone wakes for 4 and behind the gate for 1, and none
+# of the ten calls is lost to it. 0 turns the gate off — the first thing to try
+# if a quiet "Desky" stops registering at all.
+WAKE_VAD_THRESHOLD = float(os.environ.get("DESKY_WAKE_VAD", "0.5"))
 
 # How long detection stays deaf after the speaker stops. Every answer says
 # "Desky", the mic sits an arm's length from the speaker, and the model's
@@ -128,9 +142,17 @@ SILENCE_HOLD_SEC = 2.5
 # an empty one.
 REMOTE_LEAD_IN_SEC = 3.0
 
-# The wake word only fires once it has been fully spoken, and people run their
-# question straight into it. Keep a little audio from before the trigger.
-PREROLL_SEC = 0.5
+# Audio kept from before the name, and sent along with it.
+#
+# Long enough for the whole request to come first: "set an alarm for seven
+# tomorrow morning, Desky" puts three and a half seconds of sentence ahead of the
+# only word that says who it is for. It also hands the server the name itself,
+# which is half of how it tells being called from being talked about.
+PREROLL_SEC = 4.0
+
+# A tap reaches back far less. Nothing the room said before somebody touched the
+# phone was meant for Desky, and a tapped question is answered no matter what.
+TAP_PREROLL_SEC = 0.5
 
 BACKEND = os.environ.get(
     "DESKY_BACKEND", "https://web-production-12607.up.railway.app").rstrip("/")
@@ -174,13 +196,9 @@ RECORDINGS_DIR = SCRIPT_DIR / "recordings"
 
 # --- near-miss capture ----------------------------------------------------
 # A near miss is only actionable as audio. The score alone says the model was
-# unsure; the clip says whether it was unsure about "hey desky" or about a chair
-# scraping — and only the first kind is worth retraining on.
-#
-# Its own buffer rather than preroll's. That one holds 0.48s and feeds straight
-# into the question recording, so growing it to cover the ~1.3s melspectrogram
-# window openWakeWord actually scores would also push the wake word itself into
-# every upload and leave Whisper transcribing it.
+# unsure; the clip says whether it was unsure about "Desky" or about a chair
+# scraping — and only the first kind is worth retraining on. Cut from the tail of
+# preroll, which already holds twice as much.
 #
 # Outside the repo on purpose: this is local training data, not code, and
 # ~/display is a working tree that gets `git reset --hard` on every deploy.
@@ -242,15 +260,15 @@ class SilenceGate:
 
 
 def find_model():
-    """ONNX, not the .tflite sitting next to it.
+    """Our own model of the name, made by voice/train. ONNX, not tflite.
 
     The Pi runs Python 3.13 on aarch64 and tflite-runtime publishes no wheel
     for that combination, so openWakeWord's default tflite backend cannot load
-    anything here. The .tflite is kept only as the training artifact.
+    anything here.
     """
-    matches = sorted(glob.glob(str(SCRIPT_DIR / "hey_desky*.onnx")))
+    matches = sorted(glob.glob(str(SCRIPT_DIR / "desky_*.onnx")))
     if not matches:
-        raise SystemExit(f"no hey_desky*.onnx in {SCRIPT_DIR}")
+        raise SystemExit(f"no desky_*.onnx in {SCRIPT_DIR}")
     # Newest wins if a retrained model is dropped in alongside the old one.
     return matches[-1]
 
@@ -344,6 +362,10 @@ def notify_listening():
 # the one piece of state those two share.
 REMOTE_TRIGGER = threading.Event()
 
+# Set when Desky was called with nothing asked yet — "Desky, listen" — and the
+# server wants the microphone open again for the request itself.
+LISTEN_AGAIN = threading.Event()
+
 # The server stamps a nonce on each trigger, and that is what gets watched
 # rather than the 'listening' state: the row is already listening by the second
 # tap, so the state alone would never change again.
@@ -400,8 +422,12 @@ def notify_error():
         log(f"POST /voice/error failed: {e}")
 
 
-def send_audio(path):
+def send_audio(path, by_name=False):
     """Upload the recording; the server transcribes it and answers from there.
+
+    by_name marks a recording the model started rather than a person. Only those
+    have to prove they were addressed to Desky: somebody who tapped the phone has
+    already said so, and their question will not have the name in it.
 
     The reply only arrives once Whisper and Claude have both run, so the timeout
     is generous — but the screen does not wait on it. Byte moves to 'thinking'
@@ -416,7 +442,8 @@ def send_audio(path):
     try:
         with open(path, "rb") as f:
             r = requests.post(
-                AUDIO_URL, files={"file": (path.name, f, "audio/wav")}, timeout=90)
+                AUDIO_URL, files={"file": (path.name, f, "audio/wav")},
+                data={"trigger": "name"} if by_name else None, timeout=90)
         if r.status_code != 200:
             log(f"POST /voice/audio -> {r.status_code}: {r.text[:160]}")
             return
@@ -429,6 +456,16 @@ def send_audio(path):
         body = r.json()
     except Exception:
         body = {}
+    if body.get("listen"):
+        # The detection loop owns the microphone, so it does the recording.
+        log("called by name — listening for the rest")
+        LISTEN_AGAIN.set()
+        return
+    if by_name and body.get("state") == "idle":
+        # The server keeps no record of what it ignored, so this line and the
+        # file it names are the only way to catch it ignoring the wrong thing.
+        log(f"not for Desky, stayed silent: {path.name}")
+        return
     answer = body.get("answer", "")
     action = body.get("action")
 
@@ -453,8 +490,32 @@ def send_audio(path):
 
     # Speaking is a bonus on top of the answer, which is already on screen via
     # SSE. A failure here must not look like a failure of the whole exchange.
-    if answer:
+    if answer and worth_saying(answer):
         speak(answer)
+
+
+# The same sentence twice in a row is a failure repeating itself — "Sorry, I
+# didn't catch that.", "I can't reach the light." — and saying it again adds
+# nothing the screen's error face is not already showing. A fresh answer always
+# speaks; only an exact repeat inside this window stays quiet.
+REPEAT_QUIET_SEC = 120.0
+_last_said = ("", float("-inf"))
+
+
+def worth_saying(answer, now=None):
+    """False if this exact answer was the last one spoken, under REPEAT_QUIET_SEC ago.
+
+    ponytail: unlocked; two answers landing in the same instant would at worst
+    both speak, which is what happened before this existed.
+    """
+    global _last_said
+    now = time.monotonic() if now is None else now
+    said, at = _last_said
+    if answer == said and now - at < REPEAT_QUIET_SEC:
+        log(f"not repeating {answer[:60]!r} — said it {now - at:.0f}s ago")
+        return False
+    _last_said = (answer, now)
+    return True
 
 
 def amplify(wav):
@@ -915,12 +976,9 @@ def listen_forever():
     # openwakeword 0.6.0 (the piwheels build for aarch64/py3.13) is ONNX-only:
     # the arg is wakeword_model_paths, and there is no inference_framework —
     # passing one falls through **kwargs into AudioFeatures and raises.
-    oww = Model(wakeword_model_paths=[model_path])
+    oww = Model(wakeword_model_paths=[model_path], vad_threshold=WAKE_VAD_THRESHOLD)
 
-    preroll = deque(maxlen=max(1, int(PREROLL_SEC / FRAME_SEC)))
-    # Longer than preroll, and never fed into a recording: this one exists only
-    # to be dumped when the model nearly fires.
-    history = deque(maxlen=NEAR_MISS_FRAMES)
+    preroll = deque(maxlen=int(PREROLL_SEC / FRAME_SEC))
     last_fire = 0.0
     last_near_miss = 0.0
     last_capture = 0.0
@@ -936,7 +994,8 @@ def listen_forever():
     threading.Thread(target=remote_trigger_loop, daemon=True).start()
 
     proc = open_mic()
-    log(f"listening on {MIC_DEVICE} (threshold {DETECTION_THRESHOLD}, gain {MIC_GAIN})")
+    log(f"listening on {MIC_DEVICE} (threshold {DETECTION_THRESHOLD}, "
+        f"vad {WAKE_VAD_THRESHOLD}, gain {MIC_GAIN})")
     # Detection can only be as prompt as the loop is fast: if predict() takes
     # longer than the 80 ms of audio each frame holds, arecord's pipe backs up
     # and every trigger fires later than the last. Measured, not fixed — the
@@ -953,7 +1012,6 @@ def listen_forever():
                     f"arecord stopped on {MIC_DEVICE}: "
                     f"{mic_error(proc) or 'no error output'}")
             preroll.append(frame)
-            history.append(frame)
 
             frames_seen += 1
             if frames_seen % 25 == 0:  # ~2s of audio
@@ -964,11 +1022,10 @@ def listen_forever():
                     # detection and the recording that follows it are live.
                     secs = drain(proc)
                     log(f"behind live audio by {lag:.1f}s — dropped {secs:.1f}s of stale audio")
-                    preroll.clear()
                     # An armed capture cannot survive a drop: its buffer would be
                     # stitched from either side of the gap, which is a clip of
                     # something nobody said.
-                    history.clear()
+                    preroll.clear()
                     pending = 0
                     oww.reset()
                     frames_seen = 0
@@ -979,14 +1036,26 @@ def listen_forever():
             # then takes exactly the same path: record until silence, upload,
             # answer. Checked before predict() because it costs nothing and the
             # tap should not wait on a frame that was going to miss anyway.
-            remote = REMOTE_TRIGGER.is_set()
+            #
+            # "Desky, listen" comes back through here too: the server heard the
+            # name and no request, and wants the rest.
+            again = LISTEN_AGAIN.is_set()
+            remote = again or REMOTE_TRIGGER.is_set()
+            lead, grace = list(preroll), 0.0
             if remote:
                 REMOTE_TRIGGER.clear()
                 last_fire = time.monotonic()
-                log("remote trigger — recording")
-                # No notify_listening: the endpoint that set this flag already
+                log("listening again" if again else "remote trigger — recording")
+                # No notify_listening: the endpoint behind either flag already
                 # put the row in 'listening', and posting again would only
                 # re-broadcast a state the screen is showing.
+                if not again:
+                    lead = lead[-int(TAP_PREROLL_SEC / FRAME_SEC):]
+                # Somebody told to go ahead may have started while the server was
+                # still reading the first half. The sentence exists already then,
+                # and waiting for it to begin would only delay the answer.
+                if not (again and any(rms(f) >= SILENCE_RMS for f in lead)):
+                    grace = REMOTE_LEAD_IN_SEC
             else:
                 score = oww.predict(frame).get(label, 0.0)
                 # Still fed to the model so its window stays continuous; only the
@@ -1001,12 +1070,12 @@ def listen_forever():
                     peak = max(peak, score)
                     pending -= 1
                     if not pending:
-                        # list() runs here, on this thread, before the worker
+                        # lead was copied on this thread, before the worker
                         # exists — so the snapshot cannot be torn by the appends
                         # that follow it. read_frame allocates a fresh array per
                         # call, so nothing already in it is mutated either.
                         threading.Thread(target=save_near_miss,
-                                         args=(list(history), peak),
+                                         args=(lead[-NEAR_MISS_FRAMES:], peak),
                                          daemon=True).start()
                         last_capture = time.monotonic()
 
@@ -1043,22 +1112,23 @@ def listen_forever():
                 # start of the question.
                 threading.Thread(target=notify_listening, daemon=True).start()
 
-            frames = record(proc, preroll,
-                            grace_sec=REMOTE_LEAD_IN_SEC if remote else 0.0)
+            frames = record(proc, lead, grace_sec=grace)
+            # After, not before: a "go on" that lands while somebody is already
+            # talking has been answered by them talking.
+            LISTEN_AGAIN.clear()
             path = save_wav(frames)
             log(f"saved {path}")
             # Off-thread: transcription plus Claude runs to tens of seconds, and
             # blocking here would back up arecord's pipe and make the next wake
             # word land late — the same lag the drift check below watches for.
-            threading.Thread(target=send_audio, args=(path,), daemon=True).start()
+            threading.Thread(target=send_audio, args=(path, not remote), daemon=True).start()
 
-            # Clear the model's internal audio buffer, otherwise the wake word
-            # still sitting in it re-fires the moment we resume.
-            preroll.clear()
             # record() read frames straight off the pipe without passing them
-            # through here, so what is left is from before the question — two
-            # seconds either side of a gap that is now several seconds wide.
-            history.clear()
+            # through here, so what preroll still holds is from before the
+            # question, on the far side of a gap several seconds wide.
+            preroll.clear()
+            # And the model's own buffer, or the name still sitting in it
+            # re-fires the moment we resume.
             oww.reset()
 
             # Recording and saving consumed frames this counter never saw, so
@@ -1118,6 +1188,19 @@ def selftest():
         subprocess.run = real_run
     assert during == [float("inf")], f"detection live during playback: {during}"
     assert deaf_until > time.monotonic(), "no deaf tail after playback"
+
+    # A failure line says itself once per window; anything new always speaks.
+    global _last_said
+    real_said = _last_said
+    try:
+        _last_said = ("", float("-inf"))
+        assert worth_saying("Sorry, I didn't catch that.", now=0)
+        assert not worth_saying("Sorry, I didn't catch that.", now=10), "repeated a failure"
+        assert worth_saying("Focus scene on.", now=20), "swallowed a new answer"
+        assert worth_saying("Sorry, I didn't catch that.", now=30), "a repeat only counts back to back"
+        assert worth_saying("Sorry, I didn't catch that.", now=30 + REPEAT_QUIET_SEC), "window never ends"
+    finally:
+        _last_said = real_said
 
     gate = SilenceGate()
     assert gate.needed == 31, gate.needed  # 2.5s / 80ms
@@ -1342,6 +1425,37 @@ def selftest():
     finally:
         globals()["REMINDER_FILE"], globals()["SPEECH_URL"], globals()["_play"] = _real
 
+    # The trigger field is the whole contract with the server's "was that for
+    # me?". Missing from a recording the name started, and Desky answers the room;
+    # present on a tap, and it may ignore somebody who pressed a button to be
+    # heard. And "listen" has to reopen the microphone, or "Desky, listen" is met
+    # with nothing.
+    class Reply:
+        status_code, text = 200, ""
+
+        def __init__(self, **body):
+            self.json = lambda: body
+
+    clip, sent = Path(tempfile.mkdtemp()) / "clip.wav", []
+    clip.write_bytes(b"RIFF")
+    real_post = requests.post
+    try:
+        requests.post = lambda url, **kw: sent.append(kw["data"]) or Reply(state="listening", listen=True)
+        send_audio(clip, by_name=True)
+        assert sent == [{"trigger": "name"}], sent
+        assert LISTEN_AGAIN.is_set(), "'Desky, listen' did not reopen the microphone"
+        LISTEN_AGAIN.clear()
+        requests.post = lambda url, **kw: sent.append(kw["data"]) or Reply(state="idle", question="")
+        send_audio(clip)
+        assert sent[-1] is None, "a tap was sent as though the name had started it"
+        assert not LISTEN_AGAIN.is_set()
+    finally:
+        requests.post = real_post
+        LISTEN_AGAIN.clear()
+
+    # Near-miss clips are cut from the tail of preroll, so it has to hold one.
+    assert PREROLL_SEC >= NEAR_MISS_SEC, "preroll too short to cut a near-miss clip from"
+
     # Near-miss clips become positive training data for the next model, so a
     # clip that is silent, truncated or quietly overwritten is worse than no
     # clip at all — it gets reviewed by ear and folded in on trust.
@@ -1400,11 +1514,23 @@ def selftest():
 
     model_path = find_model()
     label = Path(model_path).stem
-    oww = Model(wakeword_model_paths=[model_path])
+    oww = Model(wakeword_model_paths=[model_path], vad_threshold=WAKE_VAD_THRESHOLD)
     scores = oww.predict(quiet)
     assert label in scores, f"expected key {label!r}, got {list(scores)}"
     assert 0.0 <= scores[label] <= 1.0, scores[label]
-    print(f"selftest ok (model loaded, silence scores {scores[label]:.4f})")
+
+    # Loading is not hearing. The clip is a synthetic voice the model never
+    # trained on: furniture in the first half, "Desky, turn on the lights" in the
+    # second. Both run behind the same threshold and speech gate as the real
+    # thing, so a bad value in /etc/desky.env shows up here too.
+    with wave.open(str(SCRIPT_DIR / "selftest_desky.wav")) as w:
+        clip = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+    said = [oww.predict(clip[i:i + FRAME_SAMPLES])[label]
+            for i in range(0, len(clip) - FRAME_SAMPLES + 1, FRAME_SAMPLES)]
+    desk, name = max(said[:len(said) // 2]), max(said[len(said) // 2:])
+    assert desk < DETECTION_THRESHOLD, f"woke at the furniture: {desk:.3f}"
+    assert name >= DETECTION_THRESHOLD, f"deaf to its own name: {name:.3f}"
+    print(f"selftest ok (its name scores {name:.3f}, a desk {desk:.3f})")
 
 
 if __name__ == "__main__":

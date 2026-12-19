@@ -108,6 +108,19 @@ sudo systemctl stop desky-watch       # pause auto-updates
 journalctl -u desky -f                # tail logs
 ```
 
+## Talking to it
+
+Say "Desky" anywhere in a sentence: "Desky, lights off", "what time is it, Desky?". "Desky, listen" on its own opens the microphone for whatever comes next.
+
+Two things decide whether it answers:
+
+1. `voice/desky_*.onnx`, our own model, hears the name on the Pi. It sits on openWakeWord's general speech embedding, which is not ours.
+2. The server reads what was said around the name and stays silent if nobody was talking to Desky. Every wake sends it the four seconds before the name as well.
+
+Both knobs go in `/etc/desky.env`, then `sudo systemctl restart desky-voice`: `DESKY_WAKE_THRESHOLD` (default 0.5, higher wakes less) and `DESKY_WAKE_VAD` (default 0.5, 0 turns the speech gate off).
+
+To teach it a voice it keeps missing, start at the top of `voice/train/train.py`. `python voice/wake_word.py --selftest` checks the result.
+
 ## Auto-Updates
 
 Push to `main` and the Pi picks it up within 60 seconds. The watcher runs `deploy.sh`, which does a hard reset to `origin/main` and restarts the desky and desky-voice services.
@@ -119,6 +132,7 @@ main.py              # display driver entry point
 widgets/             # per-screen widget modules
 fonts/               # font files (tracked in git)
 encoder.py           # rotary encoder input
+voice/               # wake word, recording and the light; voice/train makes the wake word
 deploy.sh            # pull + restart (called by watcher)
 watch-deploy.sh      # polling loop for auto-deploy
 desky.service        # systemd unit for the display driver
