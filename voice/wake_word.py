@@ -17,7 +17,6 @@ import sys
 import time
 import json
 import wave
-import glob
 import threading
 import subprocess
 import tempfile
@@ -227,6 +226,20 @@ NEAR_MISS_COOLDOWN_SEC = NEAR_MISS_SEC
 # cannot creep past that while nobody is looking.
 NEAR_MISS_KEEP = 500
 
+# --- learning from use ----------------------------------------------------
+# voice/train/learn.py collects this from a Mac, works out which calls were
+# missed and which wakes were nobody calling, and puts better models in models/.
+# Outside the repo like the near misses, and for a better reason: the repo is
+# public and this is the inside of somebody's home.
+LEARN_DIR = Path.home() / "wakeword-learning"
+
+# A call the model is deaf to scores near zero and leaves no trace at all. What
+# gives it away is what people do next, which is say it again or reach for the
+# phone — so every wake keeps what came before it, long enough to hold the try
+# that did not work.
+BEFORE_SEC = 12.0
+BEFORE_KEEP = 500   # 190 MB, oldest deleted first
+
 
 def log(msg):
     print(f"[wake] {msg}", flush=True)
@@ -266,11 +279,43 @@ def find_model():
     for that combination, so openWakeWord's default tflite backend cannot load
     anything here.
     """
-    matches = sorted(glob.glob(str(SCRIPT_DIR / "desky_*.onnx")))
+    if os.environ.get("DESKY_WAKE_MODEL"):   # learn.py trying one out before it counts
+        return os.environ["DESKY_WAKE_MODEL"]
+    matches = [*SCRIPT_DIR.glob("desky_*.onnx"), *(LEARN_DIR / "models").glob("desky_*.onnx")]
     if not matches:
         raise SystemExit(f"no desky_*.onnx in {SCRIPT_DIR}")
-    # Newest wins if a retrained model is dropped in alongside the old one.
-    return matches[-1]
+    # Newest wins, wherever it lives: the date is in the name.
+    return str(max(matches, key=lambda m: m.name))
+
+
+def note(**fact):
+    """One line in the learning log. Losing one must never cost an answer."""
+    try:
+        LEARN_DIR.mkdir(exist_ok=True)
+        with open(LEARN_DIR / "log.jsonl", "a") as f:
+            f.write(json.dumps(fact) + "\n")
+    except Exception as e:
+        log(f"learning log failed: {e}")
+
+
+def keep_before(stem, frames):
+    """Save what was said before a wake. On a thread, like every other write."""
+    try:
+        folder = LEARN_DIR / "before"
+        folder.mkdir(parents=True, exist_ok=True)
+        write_wav(folder / f"{stem}.wav", frames)
+        for old in sorted(folder.glob("*.wav"))[:-BEFORE_KEEP]:
+            old.unlink(missing_ok=True)
+    except Exception as e:
+        log(f"keeping the run-up failed: {e}")
+
+
+def taught():
+    """Lines the server once wrongly ignored, for it to read next time."""
+    try:
+        return (LEARN_DIR / "ignored.txt").read_text()[:1000]
+    except OSError:
+        return ""
 
 
 def open_mic():
@@ -443,7 +488,7 @@ def send_audio(path, by_name=False):
         with open(path, "rb") as f:
             r = requests.post(
                 AUDIO_URL, files={"file": (path.name, f, "audio/wav")},
-                data={"trigger": "name"} if by_name else None, timeout=90)
+                data={"trigger": "name", "taught": taught()} if by_name else None, timeout=90)
         if r.status_code != 200:
             log(f"POST /voice/audio -> {r.status_code}: {r.text[:160]}")
             return
@@ -459,15 +504,18 @@ def send_audio(path, by_name=False):
     if body.get("listen"):
         # The detection loop owns the microphone, so it does the recording.
         log("called by name — listening for the rest")
+        note(clip=path.stem, outcome="listen")
         LISTEN_AGAIN.set()
         return
     if by_name and body.get("state") == "idle":
         # The server keeps no record of what it ignored, so this line and the
         # file it names are the only way to catch it ignoring the wrong thing.
         log(f"not for Desky, stayed silent: {path.name}")
+        note(clip=path.stem, outcome="silent")
         return
     answer = body.get("answer", "")
     action = body.get("action")
+    note(clip=path.stem, outcome="answered" if answer and not answer.startswith("Sorry, I didn't catch") else "unclear")
 
     # Act first, then speak, so what Desky says matches what actually happened.
     # The bulb is the one thing in this exchange the server cannot verify — it is
@@ -889,14 +937,18 @@ def alarm_watch_loop():
             time.sleep(1.0)
 
 
-def save_wav(frames):
-    RECORDINGS_DIR.mkdir(exist_ok=True)
-    path = RECORDINGS_DIR / f"{datetime.now():%Y%m%d_%H%M%S}.wav"
+def write_wav(path, frames):
     with wave.open(str(path), "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(SAMPLE_RATE)
         w.writeframes(np.concatenate(frames).tobytes())
+
+
+def save_wav(frames):
+    RECORDINGS_DIR.mkdir(exist_ok=True)
+    path = RECORDINGS_DIR / f"{datetime.now():%Y%m%d_%H%M%S}.wav"
+    write_wav(path, frames)
     return path
 
 
@@ -910,11 +962,7 @@ def save_near_miss(frames, score):
     try:
         NEAR_MISS_DIR.mkdir(exist_ok=True)
         path = NEAR_MISS_DIR / f"{datetime.now():%Y%m%d_%H%M%S}_{score:.3f}.wav"
-        with wave.open(str(path), "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(SAMPLE_RATE)
-            w.writeframes(np.concatenate(frames).tobytes())
+        write_wav(path, frames)
 
         # Oldest first, by the timestamp the name starts with. Non-recursive, so
         # clips already moved into verified/ are out of the cap's reach — a
@@ -979,6 +1027,7 @@ def listen_forever():
     oww = Model(wakeword_model_paths=[model_path], vad_threshold=WAKE_VAD_THRESHOLD)
 
     preroll = deque(maxlen=int(PREROLL_SEC / FRAME_SEC))
+    before = deque(maxlen=int(BEFORE_SEC / FRAME_SEC))
     last_fire = 0.0
     last_near_miss = 0.0
     last_capture = 0.0
@@ -1012,8 +1061,15 @@ def listen_forever():
                     f"arecord stopped on {MIC_DEVICE}: "
                     f"{mic_error(proc) or 'no error output'}")
             preroll.append(frame)
+            before.append(frame)
 
             frames_seen += 1
+            # learn.py cannot restart a service without sudo, so the service
+            # looks for itself, once a minute. Not while anything is ringing or
+            # speaking: leaving would cut it off.
+            if (frames_seen % 750 == 0 and find_model() != model_path
+                    and time.monotonic() > deaf_until and not os.path.exists(ALARM_FILE)):
+                raise SystemExit(f"model changed to {Path(find_model()).stem} — restarting to load it")
             if frames_seen % 25 == 0:  # ~2s of audio
                 lag = (time.monotonic() - started) - frames_seen * FRAME_SEC
                 if lag > 1.0:
@@ -1026,6 +1082,7 @@ def listen_forever():
                     # stitched from either side of the gap, which is a clip of
                     # something nobody said.
                     preroll.clear()
+                    before.clear()
                     pending = 0
                     oww.reset()
                     frames_seen = 0
@@ -1041,7 +1098,7 @@ def listen_forever():
             # name and no request, and wants the rest.
             again = LISTEN_AGAIN.is_set()
             remote = again or REMOTE_TRIGGER.is_set()
-            lead, grace = list(preroll), 0.0
+            lead, grace, score = list(preroll), 0.0, 0.0
             if remote:
                 REMOTE_TRIGGER.clear()
                 last_fire = time.monotonic()
@@ -1062,6 +1119,8 @@ def listen_forever():
                 # verdict is thrown away while Desky is hearing its own voice.
                 if time.monotonic() < deaf_until:
                     score = 0.0
+                    # "I'm Desky" in its own voice is not a call anybody missed.
+                    before.clear()
 
                 # An armed capture keeps buffering past the trigger, tracking the
                 # peak so the clip is filed under the best score the model gave
@@ -1112,12 +1171,17 @@ def listen_forever():
                 # start of the question.
                 threading.Thread(target=notify_listening, daemon=True).start()
 
+            run_up = list(before)
             frames = record(proc, lead, grace_sec=grace)
             # After, not before: a "go on" that lands while somebody is already
             # talking has been answered by them talking.
             LISTEN_AGAIN.clear()
             path = save_wav(frames)
             log(f"saved {path}")
+            how = "again" if again else "tap" if remote else "name"
+            note(clip=path.stem, how=how, lead=round(len(lead) * FRAME_SEC, 2), score=round(float(score), 3), model=label)
+            if run_up and not again:
+                threading.Thread(target=keep_before, args=(path.stem, run_up), daemon=True).start()
             # Off-thread: transcription plus Claude runs to tens of seconds, and
             # blocking here would back up arecord's pipe and make the next wake
             # word land late — the same lag the drift check below watches for.
@@ -1127,6 +1191,7 @@ def listen_forever():
             # through here, so what preroll still holds is from before the
             # question, on the far side of a gap several seconds wide.
             preroll.clear()
+            before.clear()
             # And the model's own buffer, or the name still sitting in it
             # re-fires the moment we resume.
             oww.reset()
@@ -1165,6 +1230,8 @@ def calibrate(seconds=10):
 
 def selftest():
     """Runs without a mic, so it works on the dev machine too."""
+    # Everything below that answers, ignores or records also takes notes.
+    globals()["LEARN_DIR"] = Path(tempfile.mkdtemp())
     global MIC_GAIN, SPEAKER_GAIN  # both are forced on below; restored in a finally
 
     quiet = np.zeros(FRAME_SAMPLES, dtype=np.int16)
@@ -1328,7 +1395,6 @@ def selftest():
     # The tune has to be a WAV aplay will actually take. A conversion that quietly
     # produced something else — or an mp3 renamed .wav — fails at exactly one
     # moment, and it is the moment nobody is awake to debug it.
-    import tempfile
     tune = alarm_audio()
     assert tune is not beep_wav(), f"{ALARM_TUNE} missing — the ring fell back to the beep"
     assert tune[:4] == b"RIFF" and tune[8:12] == b"WAVE", tune[:12]
@@ -1442,7 +1508,7 @@ def selftest():
     try:
         requests.post = lambda url, **kw: sent.append(kw["data"]) or Reply(state="listening", listen=True)
         send_audio(clip, by_name=True)
-        assert sent == [{"trigger": "name"}], sent
+        assert sent == [{"trigger": "name", "taught": ""}], sent
         assert LISTEN_AGAIN.is_set(), "'Desky, listen' did not reopen the microphone"
         LISTEN_AGAIN.clear()
         requests.post = lambda url, **kw: sent.append(kw["data"]) or Reply(state="idle", question="")
@@ -1452,6 +1518,20 @@ def selftest():
     finally:
         requests.post = real_post
         LISTEN_AGAIN.clear()
+
+    # What learn.py reads, and the two ways a model gets picked up.
+    notes = [json.loads(line) for line in (LEARN_DIR / "log.jsonl").read_text().splitlines()]
+    assert {"clip": "clip", "outcome": "listen"} in notes, notes
+    keep_before("x", [np.zeros(FRAME_SAMPLES, np.int16)] * 3)
+    with wave.open(str(LEARN_DIR / "before/x.wav")) as w:
+        assert w.getnframes() == 3 * FRAME_SAMPLES
+    if not os.environ.get("DESKY_WAKE_MODEL"):
+        shipped = find_model()
+        (LEARN_DIR / "models").mkdir()
+        (LEARN_DIR / "models/desky_29990101_000000.onnx").touch()
+        assert find_model() != shipped, "a newer learned model was not picked up"
+        (LEARN_DIR / "models/desky_29990101_000000.onnx").unlink()
+        assert find_model() == shipped, "taking it away did not bring the old one back"
 
     # Near-miss clips are cut from the tail of preroll, so it has to hold one.
     assert PREROLL_SEC >= NEAR_MISS_SEC, "preroll too short to cut a near-miss clip from"

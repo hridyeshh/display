@@ -119,7 +119,20 @@ Two things decide whether it answers:
 
 Both knobs go in `/etc/desky.env`, then `sudo systemctl restart desky-voice`: `DESKY_WAKE_THRESHOLD` (default 0.5, higher wakes less) and `DESKY_WAKE_VAD` (default 0.5, 0 turns the speech gate off).
 
-To teach it a voice it keeps missing, start at the top of `voice/train/train.py`. `python voice/wake_word.py --selftest` checks the result.
+`python voice/wake_word.py --selftest` checks that it still hears its name.
+
+### It learns from use
+
+Say it again, or tap the phone, when Desky misses you. That is the whole interface: a name in the twelve seconds before a good wake is a call it missed, and a wake with nothing in it was a false one. A Mac collects those once a day, and after ten new mistakes it retrains and runs the old and new models over the same sound. The new one goes to the Pi only if it still hears every real call the old one did, wakes at no more noise, and is better at one of the two.
+
+```bash
+cd voice/train
+python learn.py schedule     # once a day, when this Mac is plugged in and idle; log in ~/desky-training/learn.log
+python learn.py undo         # back to the model before
+python learn.py unschedule
+```
+
+Clips stay on the Pi (`~/wakeword-learning`) and the Mac (`~/desky-training`), and learned models are copied across directly. None of it goes in this repo.
 
 ## Auto-Updates
 

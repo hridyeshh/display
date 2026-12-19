@@ -137,7 +137,7 @@ def events(s, thr, gap=25):
     return 0 if not len(hit) else int(1 + (np.diff(hit) > gap).sum())
 
 
-def fit(pos, neg, background, steps, seed=0, false_alarm=100., rounds=20):
+def fit(pos, neg, background, steps, seed=0, false_alarm=100., rounds=20, rest=lambda: None):
     """Wrong about the background costs up to false_alarm times wrong about a name.
 
     That is the trade a wake word lives on: there are a million moments a day to
@@ -154,6 +154,8 @@ def fit(pos, neg, background, steps, seed=0, false_alarm=100., rounds=20):
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, 2e-3, total_steps=steps, pct_start=.1)
     bce, hard = fn.binary_cross_entropy_with_logits, some[:4096]
     for step in range(steps):
+        if step % 25 == 0:
+            rest()
         if step >= steps // 10 and step % (steps // rounds) == 0:
             # Most of the world is nothing like the name and has nothing left to
             # teach. Go back over all of it for the parts that still fool the vote.
@@ -226,15 +228,21 @@ def export(net, path, zero):
     print(f"\nexported {path} ({path.stat().st_size / 1e6:.1f} MB)")
 
 
-if __name__ == "__main__":
-    steps = int(sys.argv[1]) if len(sys.argv) > 1 else 6000
+def make(steps=6000, rest=lambda: None, seed=0):
+    """Train on everything in feats/ and write a model. Returns its path."""
     acav = DATA / "dl/acav_part.npy"
     background = np.memmap(acav, np.float16, "r", offset=128, shape=((acav.stat().st_size - 128) // (16 * 96 * 2), 16, 96))
     pos, neg = load("train", "pos"), load("train", "neg")
     print(f"{len(background) * 16 * FRAME_HOURS:.0f} h of background, names", {k: len(v) for k, v in pos.items()},
           "other speech", {k: len(v) for k, v in neg.items()}, DEV, flush=True)
-    net = fit(pos, neg, background, steps)
+    net = fit(pos, neg, background, steps, seed, rest=rest)
     s = stream_scores(net, np.load(DATA / "dl/validation_set_features.npy", mmap_mode="r"))
     zero = float(bar(s))
     report(net, s, zero)
-    export(net, DATA / f"desky_{time.strftime('%Y%m%d_%H%M%S')}.onnx", zero)
+    path = DATA / f"desky_{time.strftime('%Y%m%d_%H%M%S')}.onnx"
+    export(net, path, zero)
+    return path
+
+
+if __name__ == "__main__":
+    make(int(sys.argv[1]) if len(sys.argv) > 1 else 6000)

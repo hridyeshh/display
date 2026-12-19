@@ -14,6 +14,9 @@ import numpy as np
 from phrases import DATA
 
 TEST_DAY = "20261219"
+# Sorted by hand up to here. Everything after it is learn.py's, and must not fall
+# through to "room" below just for being unknown.
+UNTIL = "20261219_153000"
 # Second at which the name ends, read off the energy: "hey-de", the dip of the
 # "s", then "ky".
 NAME = {"20261216_102634": .60, "20261216_102715": .60, "20261216_102751": 1.04, "20261216_102756": 1.12,
@@ -43,6 +46,8 @@ def clips():
     for kind, root in (("rec", "display/voice/recordings"), ("near", "wakeword-near-misses")):
         for p in sorted((DATA / "pi-audio" / root).rglob("*.wav")):
             stem = p.stem[:15]
+            if stem > UNTIL:
+                continue
             if p.stat().st_size < 4000:
                 print("skipping, cut short:", p.name, p.stat().st_size, "bytes")
                 continue
@@ -56,9 +61,9 @@ def clips():
     return out
 
 
-def save(split, kind, rows):
+def save(split, kind, rows, part=0):
     if rows:
-        np.savez(DATA / f"clips/real_{split}_{kind}_0.npz", audio=np.concatenate([a for a, _ in rows]),
+        np.savez(DATA / f"clips/real_{split}_{kind}_{part}.npz", audio=np.concatenate([a for a, _ in rows]),
                  lens=np.array([len(a) for a, _ in rows]), text=np.array([""] * len(rows)),
                  where=np.array([w for _, w in rows]))
 

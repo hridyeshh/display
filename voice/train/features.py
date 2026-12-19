@@ -159,7 +159,10 @@ def job(args):
     clips = unpack(path)[lo:hi]
     # Whoever else is heard in the clip has the same accent, or a change of
     # accent would be one more thing that gives the answer away.
-    others = [a for a, _ in unpack(path.with_name(path.name.replace("_pos_", "_neg_")), 400)]
+    neg = path.with_name(path.name.replace("_pos_", "_neg_"))
+    if not neg.exists():                      # learn.py can have calls and nothing else
+        neg = neg.with_name(neg.name.rpartition("_")[0] + "_0.npz")
+    others = [a for a, _ in unpack(neg, 400)]
     noise = np.load(DATA / f"room_{split}.npy", mmap_mode="r")
     real = source == "real"
     x = []
