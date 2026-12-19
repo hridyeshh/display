@@ -14,6 +14,7 @@ between is left out, because one wrong label costs more than ten missing ones.
 Whisper runs on this Mac and the sound stays in this house. Models go straight to
 the Pi and never through git: the repo is public, and they are made of voices.
 """
+import fcntl
 import json
 import os
 import re
@@ -40,7 +41,7 @@ SR = 16000
 
 # "Desky" as Whisper spells it: dusky, this key, that's key, desk key, डिस्की. Not
 # "देश की", which is as likely to be somebody talking about the country.
-NAME = re.compile(r"(?:d|th?)[aeiouy]+(?:t?h?'?s+|th)h?[kcgp]+h?(?:y|i|ee?|ey|ie|ay)|presskey|ड[ेैि]?स्?की")
+NAME = re.compile(r"(?:d|th?)[aeiouy]+(?:t?h?'?s+|th)h?[kcgp]+h?(?:y|i|ee?|ey|ie|ay)|presskey|(?:hey|hi|ok|okay)dusty|ड[ेैि]?स्?की")
 
 
 def names(words):
@@ -273,6 +274,11 @@ def undo():
 
 
 def once(rest=lambda: None):
+    held = open(DATA / "learn.lock", "w")
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return print("another round is already running")
     pull()
     rows, state = study(), load(STATE, {})
     mistakes = sum(r["why"] in ("missed", "false wake") for r in rows)
@@ -354,7 +360,7 @@ def unschedule(quiet=False):
 
 def selftest():
     w = lambda text, end=1.0: [(x, end - .2, end) for x in text.split()]
-    for yes in ("Desky,", "dusky", "This key", "That's key,", "Desk key.", "Tesky", "Death key", "Deskhe", "डेस्की", "डिस्की।", "Press key,"):
+    for yes in ("Desky,", "dusky", "This key", "That's key,", "Desk key.", "Tesky", "Death key", "Deskhe", "डेस्की", "डिस्की।", "Press key,", "Hey Dusty"):
         assert names(w(yes)), yes
     for no in ("the desk", "Becky", "risky", "disk is", "देश की", "this is", "takes a", "whiskey", "dusty"):
         assert not names(w(no)), no
