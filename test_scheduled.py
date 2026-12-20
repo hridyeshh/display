@@ -177,6 +177,19 @@ def test_tick_stops_ringing():
     assert posted == [], f"posted after an app dismiss: {posted}"
 
 
+def test_old_dismiss_does_not_silence_the_next_alarm():
+    tmp = Path(tempfile.mkdtemp())
+    main.ALARM_FILE = str(tmp / "desky_alarm")
+    main.ALARM_CMD_FILE = str(tmp / "desky_alarm_cmd")
+    main._alarm_post = lambda *_a, **_k: None
+    Path(main.ALARM_CMD_FILE).write_text("dismiss")
+    reset([alarm(next_at=time.time(), ringing=True)])
+    main._alarm_tick()
+    main._alarm_tick()
+    assert main.ALARM["id"] == 1, "a leftover dismiss stopped a new alarm"
+    assert Path(main.ALARM_FILE).exists()
+
+
 def test_tick_ignores_an_unset_clock():
     """A Pi that boots before NTP syncs reads 1970 and must not fire anything."""
     real_localtime = time.localtime
@@ -271,6 +284,7 @@ if __name__ == "__main__":
     test_fired_key_lets_a_repeating_alarm_ring_again()
     test_still_ringing()
     test_tick_stops_ringing()
+    test_old_dismiss_does_not_silence_the_next_alarm()
     test_tick_ignores_an_unset_clock()
     test_reminder_fires_and_clears_itself()
     test_reminder_marked_fired_even_if_the_flag_cannot_be_written()

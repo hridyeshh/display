@@ -112,6 +112,8 @@ journalctl -u desky -f                # tail logs
 
 Say "Desky" anywhere in a sentence: "Desky, lights off", "what time is it, Desky?". "Desky, listen" on its own opens the microphone for whatever comes next.
 
+While an alarm rings, "Desky, stop" switches it off. The name alone does it, on the Pi, so it works with the server down.
+
 Two things decide whether it answers:
 
 1. `voice/desky_*.onnx`, our own model, hears the name on the Pi. It sits on openWakeWord's general speech embedding, which is not ours.

@@ -94,7 +94,7 @@ _FIRED = set()
 # somebody stops it, a reminder says its piece once and clears itself. That
 # difference is the few lines in _alarm_tick, not a second mechanism.
 ALARM_FILE = "/dev/shm/desky_alarm"          # exists == ringing; wake_word.py rings on it
-ALARM_CMD_FILE = "/dev/shm/desky_alarm_cmd"  # "dismiss" | "snooze", written by encoder.py
+ALARM_CMD_FILE = "/dev/shm/desky_alarm_cmd"  # "dismiss" | "snooze", from encoder.py or wake_word.py
 REMINDER_FILE = "/dev/shm/desky_reminder"    # holds the text; wake_word.py speaks it twice
 ANNOUNCE_FILE = "/dev/shm/desky_announce"    # "offline" | "online"; wake_word.py speaks it
 
@@ -528,6 +528,9 @@ def _alarm_write_flag(alarm_id, label):
     try:
         with open(ALARM_FILE, "w") as f:
             f.write(f"{alarm_id} {label}")
+        # A dismiss left over from the last alarm would silence this one.
+        if os.path.exists(ALARM_CMD_FILE):
+            os.remove(ALARM_CMD_FILE)
     except Exception as e:
         # The screen still flashes; only the sound is lost. Worth a line, not a
         # crash.

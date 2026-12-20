@@ -651,6 +651,7 @@ def speak(text):
 # writer each way, and no third thing opening the ALSA device.
 
 ALARM_FILE = "/dev/shm/desky_alarm"
+ALARM_CMD_FILE = "/dev/shm/desky_alarm_cmd"  # main.py reads "dismiss" from here
 
 # The ring itself. Decoded from "alarm tune.mp3" on a dev machine rather than
 # here —
@@ -884,6 +885,29 @@ def speak_announcement():
         pass
     except Exception as e:
         log(f"could not remove {ANNOUNCE_FILE}: {e}")
+
+
+def hush_alarm():
+    """Stop the ring because somebody called Desky. False if nothing was ringing.
+
+    The name alone does it. Reading the "stop" after it takes the server, and an
+    alarm that cannot be switched off because an API is down is the one failure
+    nobody forgives at 7am.
+
+    Dropping the flag is what stops the sound, at once and even if main.py is
+    down. The command is what tells main.py it was dismissed, so it goes first.
+    """
+    if not os.path.exists(ALARM_FILE):
+        return False
+    try:
+        with open(ALARM_CMD_FILE, "w") as f:
+            f.write("dismiss")
+        os.remove(ALARM_FILE)
+    except FileNotFoundError:
+        pass  # main.py ended it in the same instant
+    except OSError as e:
+        log(f"could not stop the alarm: {e}")
+    return True
 
 
 def alarm_watch_loop():
@@ -1170,6 +1194,9 @@ def listen_forever():
                 # pipeline must not produce.
                 pending = 0
                 log(f"wake word detected, confidence: {score:.3f}")
+                if hush_alarm():
+                    log("called by name — alarm off")
+                    continue
 
                 # Fire-and-forget so a slow Railway round trip does not eat the
                 # start of the question.
@@ -1468,6 +1495,19 @@ def selftest():
     assert fake.written < whole, "wrote the whole tune despite the dismiss"
     assert fake.killed, "dismiss left aplay running on its buffered audio"
 
+    # Calling Desky is the other way to stop it, and has to tell main.py so.
+    _real_cmd = ALARM_CMD_FILE
+    globals()["ALARM_FILE"] = str(flag)
+    globals()["ALARM_CMD_FILE"] = str(flag.with_name("desky_alarm_cmd"))
+    try:
+        assert not hush_alarm(), "stopped an alarm that was not ringing"
+        assert not Path(ALARM_CMD_FILE).exists(), "left a dismiss for the next alarm"
+        flag.write_text("1 WAKE UP")
+        assert hush_alarm() and not flag.exists(), "the name did not stop the ring"
+        assert Path(ALARM_CMD_FILE).read_text() == "dismiss"
+    finally:
+        globals()["ALARM_FILE"], globals()["ALARM_CMD_FILE"] = _real_flag, _real_cmd
+
     # A reminder must not leave its flag behind, or main.py's screen state and
     # this process disagree about whether it has been said. The path worth
     # pinning is the one with no speech available: it still has to clean up, and
@@ -1614,7 +1654,19 @@ def selftest():
     desk, name = max(said[:len(said) // 2]), max(said[len(said) // 2:])
     assert desk < DETECTION_THRESHOLD, f"woke at the furniture: {desk:.3f}"
     assert name >= DETECTION_THRESHOLD, f"deaf to its own name: {name:.3f}"
-    print(f"selftest ok (its name scores {name:.3f}, a desk {desk:.3f})")
+
+    # The name stops the alarm, so a model that hears its name in the tune would
+    # switch the alarm off by itself. learn.py runs this before every install.
+    with wave.open(str(ALARM_TUNE)) as w:
+        rate = w.getframerate()
+        tune = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+    tune = np.interp(np.arange(0, len(tune), rate / SAMPLE_RATE),
+                     np.arange(len(tune)), tune).astype(np.int16)
+    oww.reset()
+    rung = max(oww.predict(tune[i:i + FRAME_SAMPLES])[label]
+               for i in range(0, len(tune) - FRAME_SAMPLES + 1, FRAME_SAMPLES))
+    assert rung < DETECTION_THRESHOLD, f"the alarm tune would silence itself: {rung:.3f}"
+    print(f"selftest ok (its name scores {name:.3f}, a desk {desk:.3f}, the alarm tune {rung:.3f})")
 
 
 if __name__ == "__main__":
