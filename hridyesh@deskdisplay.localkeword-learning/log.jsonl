@@ -1,0 +1,141 @@
+{"clip": "20261219_192708", "how": "name", "lead": 4.0, "score": 0.993, "model": "desky_20261219_235959"}
+{"clip": "20261219_192708", "outcome": "answered"}
+{"clip": "20261219_192741", "how": "name", "lead": 4.0, "score": 0.925, "model": "desky_20261219_235959"}
+{"clip": "20261219_192741", "outcome": "silent"}
+{"clip": "20261219_192750", "how": "name", "lead": 4.0, "score": 0.977, "model": "desky_20261219_235959"}
+{"clip": "20261219_192750", "outcome": "answered"}
+{"clip": "20261219_192822", "how": "name", "lead": 4.0, "score": 0.511, "model": "desky_20261219_235959"}
+{"clip": "20261219_192822", "outcome": "answered"}
+{"clip": "20261219_192839", "how": "name", "lead": 4.0, "score": 1.0, "model": "desky_20261219_235959"}
+{"clip": "20261219_192839", "outcome": "listen"}
+{"clip": "20261219_192846", "how": "again", "lead": 1.6, "score": 0.0, "model": "desky_20261219_235959"}
+{"clip": "20261219_192846", "outcome": "unclear"}
+{"clip": "20261219_192854", "how": "name", "lead": 3.36, "score": 0.949, "model": "desky_20261219_235959"}
+{"clip": "20261219_192854", "outcome": "listen"}
+{"clip": "20261219_192859", "how": "again", "lead": 1.44, "score": 0.0, "model": "desky_20261219_235959"}
+{"clip": "20261219_192859", "outcome": "answered"}
+{"clip": "20261219_192921", "how": "name", "lead": 4.0, "score": 0.999, "model": "desky_20261219_235959"}
+{"clip": "20261219_192921", "outcome": "answered"}
+{"clip": "20261219_192951", "how": "name", "lead": 4.0, "score": 1.0, "model": "desky_20261219_235959"}
+{"clip": "20261219_192951", "outcome": "answered"}
+{"clip": "20261219_212203", "how": "name", "lead": 4.0, "score": 0.708, "model": "desky_20261219"}
+{"clip": "20261219_212203", "outcome": "silent"}
+{"clip": "20261219_214653", "how": "name", "lead": 4.0, "score": 0.897, "model": "desky_20261219"}
+{"clip": "20261219_214653", "outcome": "silent"}
+{"clip": "20261219_225506", "how": "name", "lead": 4.0, "score": 0.996, "model": "desky_20261219"}
+{"clip": "20261219_225506", "outcome": "silent"}
+{"clip": "20261219_225640", "how": "name", "lead": 4.0, "score": 0.985, "model": "desky_20261219"}
+{"clip": "20261219_225640", "outcome": "silent"}
+{"clip": "20261219_225908", "how": "name", "lead": 4.0, "score": 0.904, "model": "desky_20261219"}
+{"clip": "20261219_225908", "outcome": "silent"}
+{"clip": "20261219_230915", "how": "name", "lead": 4.0, "score": 0.999, "model": "desky_20261219"}
+{"clip": "20261219_230915", "outcome": "silent"}
+{"clip": "20261219_231241", "how": "name", "lead": 4.0, "score": 0.741, "model": "desky_20261219"}
+{"clip": "20261219_231241", "outcome": "silent"}
+{"clip": "20261220_105455", "how": "name", "lead": 4.0, "score": 0.638, "model": "desky_20261219"}
+{"clip": "20261220_105455", "outcome": "silent"}
+{"clip": "20261220_110338", "how": "name", "lead": 4.0, "score": 0.52, "model": "desky_20261219"}
+{"clip": "20261220_110338", "outcome": "silent"}
+{"clip": "20261220_111307", "how": "name", "lead": 4.0, "score": 0.977, "model": "desky_20261219"}
+{"clip": "20261220_111307", "outcome": "silent"}
+{"clip": "20261220_112135", "how": "name", "lead": 4.0, "score": 0.995, "model": "desky_20261219"}
+{"clip": "20261220_112135", "outcome": "silent"}
+{"clip": "20261220_112515", "how": "name", "lead": 4.0, "score": 0.7, "model": "desky_20261219"}
+{"clip": "20261220_112515", "outcome": "silent"}
+{"clip": "20261220_114350", "how": "name", "lead": 4.0, "score": 0.634, "model": "desky_20261219"}
+{"clip": "20261220_114350", "outcome": "silent"}
+{"clip": "20261220_114948", "how": "name", "lead": 4.0, "score": 0.992, "model": "desky_20261219"}
+{"clip": "20261220_114948", "outcome": "silent"}
+{"clip": "20261220_122828", "how": "name", "lead": 4.0, "score": 0.743, "model": "desky_20261219"}
+{"clip": "20261220_122828", "outcome": "silent"}
+{"clip": "20261220_123913", "how": "name", "lead": 4.0, "score": 0.561, "model": "desky_20261219"}
+{"clip": "20261220_123913", "outcome": "silent"}
+{"clip": "20261220_124443", "how": "name", "lead": 4.0, "score": 0.66, "model": "desky_20261219"}
+{"clip": "20261220_124443", "outcome": "silent"}
+{"clip": "20261220_131445", "how": "name", "lead": 4.0, "score": 0.669, "model": "desky_20261219"}
+{"clip": "20261220_131445", "outcome": "silent"}
+{"clip": "20261220_132822", "how": "name", "lead": 4.0, "score": 0.924, "model": "desky_20261219"}
+{"clip": "20261220_132822", "outcome": "silent"}
+{"clip": "20261220_143942", "how": "name", "lead": 4.0, "score": 0.511, "model": "desky_20261219"}
+{"clip": "20261220_143942", "outcome": "silent"}
+{"clip": "20261220_144045", "how": "name", "lead": 4.0, "score": 0.867, "model": "desky_20261219"}
+{"clip": "20261220_144045", "outcome": "silent"}
+{"clip": "20261220_162111", "how": "name", "lead": 4.0, "score": 0.998, "model": "desky_20261219"}
+{"clip": "20261220_162111", "outcome": "answered"}
+{"clip": "20261220_202157", "how": "name", "lead": 4.0, "score": 0.998, "model": "desky_20261220_165208"}
+{"clip": "20261220_202157", "outcome": "silent"}
+{"clip": "20261220_202210", "how": "name", "lead": 4.0, "score": 1.0, "model": "desky_20261220_165208"}
+{"clip": "20261220_202210", "outcome": "silent"}
+{"clip": "20261220_202223", "how": "name", "lead": 4.0, "score": 0.98, "model": "desky_20261220_165208"}
+{"clip": "20261220_202223", "outcome": "silent"}
+{"clip": "20261220_202234", "how": "name", "lead": 4.0, "score": 1.0, "model": "desky_20261220_165208"}
+{"clip": "20261220_202234", "outcome": "answered"}
+{"clip": "20261220_210012", "how": "name", "lead": 4.0, "score": 0.813, "model": "desky_20261220_165208"}
+{"clip": "20261220_210050", "how": "name", "lead": 4.0, "score": 0.913, "model": "desky_20261220_165208"}
+{"clip": "20261220_210057", "how": "name", "lead": 3.92, "score": 0.993, "model": "desky_20261220_165208"}
+{"clip": "20261220_210109", "how": "name", "lead": 4.0, "score": 0.777, "model": "desky_20261220_165208"}
+{"clip": "20261220_215719", "how": "name", "lead": 4.0, "score": 0.587, "model": "desky_20261220_165208"}
+{"clip": "20261220_223757", "how": "name", "lead": 4.0, "score": 0.535, "model": "desky_20261220_165208"}
+{"clip": "20261220_232851", "how": "name", "lead": 4.0, "score": 0.89, "model": "desky_20261220_165208"}
+{"clip": "20261220_235458", "how": "name", "lead": 4.0, "score": 0.93, "model": "desky_20261220_165208"}
+{"clip": "20261220_235923", "how": "name", "lead": 4.0, "score": 0.985, "model": "desky_20261220_165208"}
+{"clip": "20261221_011326", "how": "name", "lead": 4.0, "score": 0.919, "model": "desky_20261220_165208"}
+{"clip": "20261221_110903", "how": "name", "lead": 4.0, "score": 1.0, "model": "desky_20261220_165208"}
+{"clip": "20261222_001103", "how": "name", "lead": 4.0, "score": 0.901, "model": "desky_20261220_165208"}
+{"clip": "20261222_025632", "how": "name", "lead": 4.0, "score": 0.821, "model": "desky_20261220_165208"}
+{"clip": "20261222_025735", "how": "name", "lead": 4.0, "score": 0.978, "model": "desky_20261220_165208"}
+{"clip": "20261222_031815", "how": "name", "lead": 4.0, "score": 0.666, "model": "desky_20261220_165208"}
+{"clip": "20261222_035414", "how": "name", "lead": 4.0, "score": 0.501, "model": "desky_20261220_165208"}
+{"clip": "20261222_140340", "how": "name", "lead": 4.0, "score": 0.861, "model": "desky_20261220_165208"}
+{"clip": "20261222_153249", "how": "name", "lead": 4.0, "score": 0.737, "model": "desky_20261220_165208"}
+{"clip": "20261222_153908", "how": "name", "lead": 4.0, "score": 0.997, "model": "desky_20261220_165208"}
+{"clip": "20261222_154135", "how": "name", "lead": 4.0, "score": 0.526, "model": "desky_20261220_165208"}
+{"clip": "20261222_192202", "how": "name", "lead": 4.0, "score": 0.551, "model": "desky_20261220_165208"}
+{"clip": "20261222_224628", "how": "name", "lead": 4.0, "score": 0.973, "model": "desky_20261220_165208"}
+{"clip": "20261222_231446", "how": "name", "lead": 4.0, "score": 0.999, "model": "desky_20261220_165208"}
+{"clip": "20261222_231512", "how": "name", "lead": 4.0, "score": 0.976, "model": "desky_20261220_165208"}
+{"clip": "20261222_232206", "how": "name", "lead": 4.0, "score": 0.985, "model": "desky_20261220_165208"}
+{"clip": "20261223_005231", "how": "name", "lead": 4.0, "score": 0.536, "model": "desky_20261220_165208"}
+{"clip": "20261223_204315", "how": "name", "lead": 4.0, "score": 0.64, "model": "desky_20261220_165208"}
+{"clip": "20261223_215545", "how": "name", "lead": 4.0, "score": 1.0, "model": "desky_20261220_165208"}
+{"clip": "20261223_223338", "how": "name", "lead": 4.0, "score": 0.849, "model": "desky_20261220_165208"}
+{"clip": "20261223_224605", "how": "name", "lead": 4.0, "score": 0.546, "model": "desky_20261220_165208"}
+{"clip": "20261223_225421", "how": "name", "lead": 4.0, "score": 0.815, "model": "desky_20261220_165208"}
+{"clip": "20261224_004105", "how": "name", "lead": 4.0, "score": 0.99, "model": "desky_20261220_165208"}
+{"clip": "20261224_004105", "outcome": "answered"}
+{"clip": "20261224_004557", "how": "name", "lead": 4.0, "score": 0.507, "model": "desky_20261220_165208"}
+{"clip": "20261224_004557", "outcome": "answered"}
+{"clip": "20261224_004635", "how": "name", "lead": 4.0, "score": 0.638, "model": "desky_20261220_165208"}
+{"clip": "20261224_004635", "outcome": "answered"}
+{"clip": "20261224_004714", "how": "name", "lead": 4.0, "score": 0.951, "model": "desky_20261220_165208"}
+{"clip": "20261224_004714", "outcome": "answered"}
+{"clip": "20261224_010236", "how": "name", "lead": 4.0, "score": 0.76, "model": "desky_20261220_165208"}
+{"clip": "20261224_010236", "outcome": "silent"}
+{"clip": "20261224_025323", "how": "name", "lead": 4.0, "score": 0.991, "model": "desky_20261220_165208"}
+{"clip": "20261224_025323", "outcome": "answered"}
+{"clip": "20261224_095849", "how": "name", "lead": 4.0, "score": 0.763, "model": "desky_20261220_165208"}
+{"clip": "20261224_095849", "outcome": "silent"}
+{"clip": "20261224_125537", "how": "name", "lead": 4.0, "score": 0.917, "model": "desky_20261220_165208"}
+{"clip": "20261224_125537", "outcome": "silent"}
+{"clip": "20261224_175429", "how": "name", "lead": 4.0, "score": 0.998, "model": "desky_20261220_165208"}
+{"clip": "20261224_175429", "outcome": "answered"}
+{"clip": "20261224_193020", "how": "name", "lead": 4.0, "score": 0.804, "model": "desky_20261220_165208"}
+{"clip": "20261224_193020", "outcome": "silent"}
+{"clip": "20261224_221018", "how": "name", "lead": 4.0, "score": 0.69, "model": "desky_20261220_165208"}
+{"clip": "20261224_221018", "outcome": "silent"}
+{"clip": "20261225_012157", "how": "name", "lead": 4.0, "score": 0.813, "model": "desky_20261220_165208"}
+{"clip": "20261225_012157", "outcome": "silent"}
+{"clip": "20261225_024342", "how": "name", "lead": 4.0, "score": 0.761, "model": "desky_20261220_165208"}
+{"clip": "20261225_024342", "outcome": "silent"}
+{"clip": "20261225_175704", "how": "name", "lead": 4.0, "score": 0.996, "model": "desky_20261220_165208"}
+{"clip": "20261225_175704", "outcome": "answered"}
+{"clip": "20261225_185432", "how": "name", "lead": 4.0, "score": 0.925, "model": "desky_20261220_165208"}
+{"clip": "20261225_185432", "outcome": "silent"}
+{"clip": "20261225_203048", "how": "name", "lead": 4.0, "score": 0.909, "model": "desky_20261220_165208"}
+{"clip": "20261225_203048", "outcome": "silent"}
+{"clip": "20261225_213840", "how": "name", "lead": 4.0, "score": 0.874, "model": "desky_20261220_165208"}
+{"clip": "20261225_213840", "outcome": "silent"}
+{"clip": "20261226_014616", "how": "name", "lead": 4.0, "score": 0.868, "model": "desky_20261220_165208"}
+{"clip": "20261226_014616", "outcome": "silent"}
+{"clip": "20261226_024247", "how": "name", "lead": 4.0, "score": 0.747, "model": "desky_20261220_165208"}
+{"clip": "20261226_024247", "outcome": "silent"}
