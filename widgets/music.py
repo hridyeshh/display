@@ -6,10 +6,11 @@ the song and the artist captioned under it.
 
 import os
 import io
+import json
 import math as _math
 import time as _time
-import threading
 import urllib.parse
+from pathlib import Path
 import requests
 from PIL import Image, ImageDraw, ImageFont
 
@@ -26,20 +27,32 @@ FG_DIM       = (58, 58, 58)
 ACCENT_MUSIC = (252, 60, 68)
 
 FONT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fonts")
-BACKEND = "https://web-production-12607.up.railway.app"
-POLL_INTERVAL = 5
 
-_cache_lock = threading.Lock()
-_cache      = {"data": None}
-_art_cache  = {"url": "", "img": None}
+# voice/song.py, over in the voice service, names whatever the room is playing
+# and leaves it in the first of these. It only listens while the second is fresh.
+SONG_FILE = "/dev/shm/desky_song"
+WANTED_FILE = "/dev/shm/desky_song_wanted"
 
-# Last.fm serves this hash as its "no album art" placeholder star. Apple Music
-# scrobbles almost never carry real art, so treat it as empty and fall back.
-_LASTFM_PLACEHOLDER = "2a96cbd8b46e442fc41c2b86b821562f"
+# A song nobody has confirmed for this long is over. It is checked every 30 s, so
+# this forgives two misses running — people do talk over the chorus.
+HOLD_SEC = 100
+
+_art_cache    = {"url": "", "img": None}
 _itunes_cache = {"key": "", "url": None}
 
+def now_playing():
+    """The song in the room as {"track", "artist", "image_url"}, or None.
+
+    Asking is also what keeps the voice service listening for one.
+    """
+    try:
+        Path(WANTED_FILE).touch()
+        if _time.time() - os.path.getmtime(SONG_FILE) > HOLD_SEC: return None
+        with open(SONG_FILE) as f: return json.load(f)
+    except (OSError, ValueError): return None
+
 def _itunes_art(track, artist):
-    """Look up real cover art from the iTunes Search API (Apple Music source)."""
+    """Cover art from the iTunes Search API, for a match that came without any."""
     key = f"{track}|{artist}"
     if _itunes_cache["key"] == key:
         return _itunes_cache["url"]
@@ -58,32 +71,6 @@ def _itunes_art(track, artist):
     _itunes_cache["key"] = key
     _itunes_cache["url"] = result
     return result
-
-def _resolve_art(url, track, artist):
-    """Prefer a real Last.fm URL; otherwise fall back to iTunes lookup."""
-    if url and _LASTFM_PLACEHOLDER not in url:
-        return url
-    return _itunes_art(track, artist)
-
-def _do_fetch():
-    try:
-        resp = requests.get(BACKEND + "/widget/spotify", timeout=4)
-        resp.raise_for_status()
-        data = resp.json()
-        if isinstance(data, dict):
-            with _cache_lock:
-                _cache["data"] = data
-    except Exception as e: pass
-
-def _poll_loop():
-    while True:
-        _do_fetch()
-        _time.sleep(POLL_INTERVAL)
-
-def _fetch_spotify():
-    with _cache_lock: return _cache["data"]
-
-threading.Thread(target=_poll_loop, daemon=True, name="music-poller").start()
 
 def _font(name, size):
     try: return ImageFont.truetype(os.path.join(FONT_DIR, f"{name}.ttf"), size)
@@ -204,8 +191,7 @@ def _draw_art(img_canvas, d, art_url):
         _pixel_note(d, ART_X + (ART - 24) // 2, ART_TOP + (ART - 26) // 2, FG_DIM)
 
 def _render_placeholder(img, d, headline, note):
-    """Not-configured and silent are one panel with different words: an empty
-    plate where the cover goes, and the reason underneath it."""
+    """An empty plate where the cover goes, and the reason underneath it."""
     _draw_head(d, "NOW PLAYING", FG_MUTE, FG_DIM)
     _draw_art(img, d, None)
     f_lbl = _font("PressStart2P-Regular", 8)
@@ -223,14 +209,8 @@ def render(track=None, artist=None, album=None, elapsed=None, duration=None):
     art_url = None
 
     if track is None and artist is None:
-        data = _fetch_spotify()
+        data = now_playing()
         if not data:
-            data = {"status": "not_configured"}
-        status = data.get("status", "not_configured")
-
-        if status == "not_configured":
-            return _render_placeholder(img, d, "NOT CONFIGURED", "CHECK API KEYS")
-        if status != "playing":
             return _render_placeholder(img, d, "SILENT", "PLAY SOMETHING")
 
         track    = data.get("track", "")
@@ -243,7 +223,7 @@ def render(track=None, artist=None, album=None, elapsed=None, duration=None):
     f_title = _font("VT323-Regular", 26)
     f_sub   = _font("VT323-Regular", 20)
 
-    art_url = _resolve_art(art_url, track, artist)
+    art_url = art_url or _itunes_art(track, artist)
     _draw_head(d, "NOW PLAYING", ACCENT_MUSIC, ACCENT_MUSIC)
     _draw_art(img, d, art_url)
 
@@ -267,8 +247,8 @@ def render(track=None, artist=None, album=None, elapsed=None, duration=None):
 
 
 if __name__ == "__main__":
-    # ponytail: offline self-check — the wrap is the only real logic on this
-    # panel, and checking it needs no album art, no network and no display.
+    # ponytail: offline self-check — the wrap and what counts as playing are the
+    # only real logic here, and neither needs album art, a network or a display.
     _d = ImageDraw.Draw(Image.new("RGB", (W, H)))
     _f = _font("VT323-Regular", 26)
     _inner = W - 2 * PAD
@@ -293,4 +273,14 @@ if __name__ == "__main__":
     assert ART_X >= 0 and ART_X + ART <= W, "the cover is wider than the panel"
     assert W - (ART_X + ART) == ART_X, "the cover is off centre — is ART odd?"
     assert ART_TOP - 34 >= 20, "the cover is crowding the header"
-    print("music title wrap + layout ok")
+
+    import tempfile
+    _dir = Path(tempfile.mkdtemp())
+    SONG_FILE, WANTED_FILE = str(_dir / "song"), str(_dir / "wanted")
+    assert now_playing() is None, "a song out of nowhere"
+    assert os.path.exists(WANTED_FILE), "never told the voice service to listen"
+    Path(SONG_FILE).write_text('{"track": "Kesariya"}')
+    assert now_playing() == {"track": "Kesariya"}
+    os.utime(SONG_FILE, (0, 0))
+    assert now_playing() is None, "a song that ended is still up"
+    print("music title wrap + layout + now playing ok")

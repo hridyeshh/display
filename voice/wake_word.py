@@ -1050,6 +1050,15 @@ def listen_forever():
     # passing one falls through **kwargs into AudioFeatures and raises.
     oww = Model(wakeword_model_paths=[model_path], vad_threshold=WAKE_VAD_THRESHOLD)
 
+    # Naming songs is a nicety and this process also rings the alarm, so a Pi
+    # that was deployed to but never had the package installed goes without.
+    try:
+        import song
+    except ImportError as e:
+        song = None
+        log(f"not naming songs ({e}) — pip install -r requirements.txt")
+    last_ring = float("-inf")
+
     preroll = deque(maxlen=int(PREROLL_SEC / FRAME_SEC))
     before = deque(maxlen=int(BEFORE_SEC / FRAME_SEC))
     last_fire = 0.0
@@ -1116,6 +1125,16 @@ def listen_forever():
                     frames_seen = 0
                     started = time.monotonic()
                     continue
+
+                # What is the room playing? Only from a full buffer: it empties
+                # whenever Desky speaks or is spoken to, so a full one holds
+                # nothing but the room. Except the alarm, which is music too and
+                # stays in there for as long as the buffer is.
+                if os.path.exists(ALARM_FILE):
+                    last_ring = time.monotonic()
+                elif (song and len(before) == before.maxlen
+                        and time.monotonic() - last_ring > BEFORE_SEC):
+                    song.hear(before, log)
 
             # A tap on the phone enters here rather than through the model, and
             # then takes exactly the same path: record until silence, upload,

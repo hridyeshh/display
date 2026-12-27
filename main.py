@@ -37,7 +37,7 @@ NIGHT_B = 0.65
 # brightness or night mode — as opposed to what it shows. A screen holding a
 # frame watches this and repaints from the image it already has, instead of
 # waiting out the hold and then re-rendering the widget. That render is 640ms
-# for weather and a Spotify round-trip for music, which is why a night mode
+# for weather and a cover download for music, which is why a night mode
 # toggle used to take seconds to appear.
 VISUAL_EPOCH = 0
 _current_brightness = 100
@@ -876,10 +876,7 @@ def screen_loop(panel, key):
 
         # --- MUSIC AUTO-FALLBACK LOGIC ---
         if name == "music":
-            music_data = widget_music._fetch_spotify() or {}
-            status = music_data.get("status", "not_configured")
-
-            if status == "playing":
+            if widget_music.now_playing():
                 panel.last_playing = now
                 panel.in_fallback = False
             elif (now - panel.last_playing) > MUSIC_IDLE_FALLBACK_SECONDS:

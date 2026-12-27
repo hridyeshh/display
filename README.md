@@ -123,6 +123,14 @@ Both knobs go in `/etc/desky.env`, then `sudo systemctl restart desky-voice`: `D
 
 `python voice/wake_word.py --selftest` checks that it still hears its name.
 
+### It names what is playing
+
+While a screen is set to music, the same microphone listens for songs: every 30 seconds, if the room is not quiet, the Pi makes a fingerprint of the last twelve and asks Shazam's server whose it is. No key, no account, nothing to pay. Only the fingerprint is sent, never the sound.
+
+It cannot hear headphones. It is also not an official API, so if songs stop appearing look at `journalctl -u desky-voice | grep song`, and try `.venv/bin/pip install -U shazamio`. If only quiet music goes unnoticed, lower `DESKY_SONG_RMS` (default 400) in `/etc/desky.env`.
+
+`python voice/song.py clip.wav` names the song in a recording.
+
 ### It learns from use
 
 Say it again, or tap the phone, when Desky misses you. That is the whole interface: a name in the twelve seconds before a good wake is a call it missed, and a wake with nothing in it was a false one. A Mac collects those once a day, and after ten new mistakes it retrains and runs the old and new models over the same sound. The new one goes to the Pi only if it still hears every real call the old one did, wakes at no more noise, and is better at one of the two.
@@ -138,7 +146,7 @@ Clips stay on the Pi (`~/wakeword-learning`) and the Mac (`~/desky-training`), a
 
 ## Auto-Updates
 
-Push to `main` and the Pi picks it up within 60 seconds. The watcher runs `deploy.sh`, which does a hard reset to `origin/main` and restarts the desky and desky-voice services.
+Push to `main` and the Pi picks it up within 60 seconds. The watcher runs `deploy.sh`, which does a hard reset to `origin/main` and restarts the desky and desky-voice services. It does not install packages: after a change to `requirements.txt`, run `.venv/bin/pip install -r requirements.txt` on the Pi first.
 
 ## Project Structure
 
@@ -147,7 +155,7 @@ main.py              # display driver entry point
 widgets/             # per-screen widget modules
 fonts/               # font files (tracked in git)
 encoder.py           # rotary encoder input
-voice/               # wake word, recording and the light; voice/train makes the wake word
+voice/               # wake word, recording, song names and the light; voice/train makes the wake word
 deploy.sh            # pull + restart (called by watcher)
 watch-deploy.sh      # polling loop for auto-deploy
 desky.service        # systemd unit for the display driver
