@@ -270,9 +270,9 @@ def _run_bulb_action(action):
     """Carry out a bulb command the backend sent over SSE.
 
     This end is the only one that can: the bulb takes UDP on this LAN and
-    Railway is not on it. Off-thread because a bulb that has been unplugged
-    costs light.py its full 2s reply timeout, and the SSE reader must not sit
-    that out — the next config event would land two seconds late.
+    Railway is not on it. Off-thread because light.py looks for a bulb that has
+    been unplugged for several seconds, and the SSE reader must not sit that out:
+    the next config event would land that much later.
     """
     try:
         ok, reason, _ = bulb_apply_action(action)

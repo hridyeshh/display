@@ -59,10 +59,25 @@ BULB_IP = os.environ.get("DESKY_BULB_IP", "")
 # than one WiZ bulb answers discovery — a lone bulb is found without being named.
 BULB_MAC = os.environ.get("DESKY_BULB_MAC", "").lower().replace(":", "").replace("-", "")
 
-# How long a discovery sweep listens, across its three passes over the subnet —
-# three because the bulb parks its radio between beacons and drops the first
-# packet after an idle spell. See REPLY_TIMEOUT_SEC below.
-DISCOVERY_SEC = 1.5
+# A discovery sweep asks in passes, and listens this long after each one.
+PASS_SEC = 0.5
+
+# Passes before an answer counts as the whole answer. Three, because the bulb
+# parks its radio between beacons and drops the first packet after an idle spell,
+# and because a second bulb in the house has to get its chance to be heard.
+MIN_PASSES = 3
+
+# Passes before silence counts as no bulb. No packet leaves until the kernel has
+# found the bulb by ARP, which it tries once a second and a parked radio can miss,
+# so stopping at three gave up on a bulb that was there. Only a bulb that has not
+# answered yet costs the extra seconds.
+MAX_PASSES = 14
+
+# Every this many passes the whole subnet is asked again, not just the hosts that
+# answered ARP. The kernel drops an address after three tries, and a bulb that
+# slept through all of them is never asked unless the sweep starts over. Not
+# sooner: packets still queued on empty addresses fill the send buffer.
+FULL_PASS_EVERY = 7
 
 # The address the last discovery found, so the broadcast is paid once per move
 # rather than once per command. Per process: main.py and wake_word.py each find
@@ -137,7 +152,7 @@ def _arp_hosts(prefix, path="/proc/net/arp"):
             if len(r) >= 3 and r[2] != "0x0" and r[0].rsplit(".", 1)[0] == prefix]
 
 
-def discover(timeout=DISCOVERY_SEC):
+def discover():
     """Find the bulb by asking every address on this /24 for its getPilot.
 
     Unicast, not broadcast: the desk bulb answers a getPilot sent to its own
@@ -160,7 +175,7 @@ def discover(timeout=DISCOVERY_SEC):
 
     query = json.dumps({"method": "getPilot", "params": {}}).encode()
     found = {}  # mac -> ip
-    targets = [f"{prefix}.{host}" for host in range(1, 255)]
+    subnet = [f"{prefix}.{host}" for host in range(1, 255)]
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         # Every packet to an address nobody holds sits charged to this socket
@@ -168,10 +183,16 @@ def discover(timeout=DISCOVERY_SEC):
         # default send buffer and block sendto. The kernel clamps this request to
         # wmem_max and doubles it, which needs no root and holds a pass.
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)
-        sock.settimeout(timeout / 3)
-        # Three passes: the bulb parks its radio and drops the first packet after
-        # an idle spell, the same flake SEND_ATTEMPTS exists for.
-        for _ in range(3):
+        sock.settimeout(PASS_SEC)
+        for n in range(MAX_PASSES):
+            if n >= MIN_PASSES and (BULB_MAC in found if BULB_MAC else found):
+                break
+            # In between, only hosts that answered ARP. Re-sending to all 254
+            # fills the socket's send buffer with packets queued on addresses that
+            # will never resolve, and sendto then blocks until the kernel gives up
+            # on them — three full passes in a row measured 19.9s on the Pi.
+            targets = subnet if n % FULL_PASS_EVERY == 0 else [
+                ip for ip in _arp_hosts(prefix) if ip not in found.values()]
             for ip in targets:
                 try:
                     sock.sendto(query, (ip, WIZ_PORT))
@@ -186,11 +207,6 @@ def discover(timeout=DISCOVERY_SEC):
                         continue  # not a WiZ reply; ignore it
             except OSError:
                 pass  # the timeout that ends this pass
-            # Later passes go only to hosts that answered ARP. Re-sending to all
-            # 254 fills the socket's send buffer with packets queued on addresses
-            # that will never resolve, and sendto then blocks until the kernel
-            # gives up on them — three full passes measured 19.9s on the Pi.
-            targets = [ip for ip in _arp_hosts(prefix) if ip not in found.values()]
     finally:
         sock.close()
 
@@ -234,8 +250,8 @@ def set_pilot(params, ip=None, timeout=REPLY_TIMEOUT_SEC):
     found, why = discover()
     if not found:
         return False, why_hint + why, SPOKEN_UNREACHABLE
-    if found == hint:
-        return False, why_hint + f"discovery found it at {hint} again", SPOKEN_UNREACHABLE
+    # Often the address that just failed: it slept through every try there and
+    # woke up for the sweep. It is awake now, so the command goes out again.
     _found_ip = found
     return _send(params, found, timeout)
 
@@ -352,7 +368,7 @@ def _selftest():
     set_pilot is stubbed and the assertions are about which payloads reach it —
     including that a refused one reaches it not at all.
     """
-    global set_pilot
+    global set_pilot, _arp_hosts
 
     sent = []
 
@@ -468,7 +484,7 @@ def _selftest():
 
     try:
         _send, BULB_IP, _found_ip = send_only_new, "10.0.0.5", ""
-        discover = lambda timeout=None: ("10.0.0.9", "")
+        discover = lambda: ("10.0.0.9", "")
         ok, reason, _ = set_pilot({"state": True})
         assert ok, reason
         assert sends == ["10.0.0.5", "10.0.0.9"], sends
@@ -476,9 +492,20 @@ def _selftest():
         sends.clear()
         assert set_pilot({"state": True})[0] and sends == ["10.0.0.9"], sends
 
+        # Asleep for the first tries, then found at the very same address: awake
+        # now, so the command has to go out again rather than be given up on.
+        sends.clear()
+        _found_ip, awake = "", []
+        _send = lambda params, ip, timeout: (sends.append(ip), (True, "", "") if awake
+                                             else (False, f"no reply from {ip}", SPOKEN_UNREACHABLE))[1]
+        discover = lambda: (awake.append(1), ("10.0.0.5", ""))[1]
+        ok, reason, _ = set_pilot({"state": True})
+        assert ok and sends == ["10.0.0.5", "10.0.0.5"], (reason, sends)
+        _send = send_only_new
+
         # Nothing anywhere: fails out loud, with the reason in the log.
         _found_ip = ""
-        discover = lambda timeout=None: ("", "no WiZ bulb answered discovery")
+        discover = lambda: ("", "no WiZ bulb answered discovery")
         ok, reason, spoken = set_pilot({"state": True})
         assert not ok and "discovery" in reason and spoken == SPOKEN_UNREACHABLE, reason
     finally:
@@ -533,7 +560,7 @@ def _selftest():
         os.unlink(f.name)
 
     global _local_ip
-    real_local_ip = _local_ip
+    real_local_ip, real_arp_hosts = _local_ip, _arp_hosts
     try:
         _local_ip = lambda: "10.0.0.20"
         socket.socket = net = lan({"10.0.0.9": wiz("a8bb50000001"), "10.0.0.3": b"junk"})
@@ -542,8 +569,25 @@ def _selftest():
         socket.socket = lan({"10.0.0.9": wiz("a8bb50000001"), "10.0.0.8": wiz("a8bb50000002")})
         ip, why = discover()
         assert ip == "" and "DESKY_BULB_MAC" in why, (ip, why)
+
+        # A bulb the kernel cannot find for the first seconds, which then drops the
+        # first packet it gets, is slow and not gone.
+        asks, looks = [], []
+        class Slow(lan({})):
+            def sendto(self, payload, addr):
+                if addr[0] == "10.0.0.9":
+                    asks.append(1)
+                    if len(asks) > 2:
+                        self.queue.append((wiz("a8bb50000001"), addr))
+        socket.socket = Slow
+        _arp_hosts = lambda prefix: (looks.append(1), ["10.0.0.9"] if len(looks) > 4 else [])[1]
+        assert discover() == ("10.0.0.9", ""), "gave up on a bulb that was slow to wake"
+        # And one that never answers ends, instead of holding up the voice loop.
+        socket.socket = none = lan({})
+        ip, why = discover()
+        assert ip == "" and "no WiZ bulb" in why and len(none.swept) == 254, (ip, why)
     finally:
-        socket.socket, _local_ip = real_socket, real_local_ip
+        socket.socket, _local_ip, _arp_hosts = real_socket, real_local_ip, real_arp_hosts
 
     # The CLI has to build the same envelope the backend does, or bench-testing a
     # scene proves nothing about the path the voice loop takes.
